@@ -11,6 +11,7 @@ import {
   ChevronRight, 
   Phone, 
   User, 
+  Users,
   Calendar, 
   CreditCard, 
   Banknote, 
@@ -934,6 +935,56 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
       </tr>
     </table>
 
+    ${order.orderType === 'TEAM' && order.teamMembers && order.teamMembers.length > 0 ? `
+      <!-- TEAM WORK ORDER VIEW -->
+      <div style="background: #f0fdf4; border: 1.5px solid #10b981; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px;">
+        <div style="font-size: 13px; font-weight: 800; color: #065f46;">
+          👥 คำสั่งผลิตและวัดตัวแบบเป็นทีม / องค์กร: ${order.teamName || order.itemDescription}
+        </div>
+        <div style="font-size: 10px; color: #047857; margin-top: 2px;">
+          ผู้ประสานงานหลัก: <b>${order.customerName}</b> | โทร: <b>${order.customerPhone}</b> | สมาชิก: <b>${order.teamMembers.length} ท่าน</b> | รวมทั้งสิ้น: <b>${order.qty} ตัว</b>
+        </div>
+      </div>
+
+      <table class="items-table" style="margin-bottom: 10px; width: 100%;">
+        <thead>
+          <tr>
+            <th style="width: 28px; text-align: center;">#</th>
+            <th style="width: 140px;">ชื่อลูกค้า / สมาชิก</th>
+            <th style="width: 90px;">เบอร์โทร</th>
+            <th style="width: 48px; text-align: center;">รูปวัดตัว</th>
+            <th>สัดส่วนวัดตัว / หมายเหตุ</th>
+            <th style="width: 45px; text-align: center;">จำนวน</th>
+            <th style="width: 70px; text-align: right;">ราคา/ตัว</th>
+            <th style="width: 80px; text-align: right;">รวมเงิน</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${order.teamMembers.map((m, idx) => `
+            <tr>
+              <td style="text-align: center; font-weight: bold; vertical-align: middle;">${idx + 1}</td>
+              <td style="font-weight: 700; color: #0f172a; vertical-align: middle;">${m.name}</td>
+              <td style="font-family: monospace; font-size: 9.5px; vertical-align: middle;">${m.phone || '-'}</td>
+              <td style="text-align: center; padding: 2px; vertical-align: middle;">
+                ${m.photoUrl ? `<img src="${m.photoUrl}" style="width: 32px; height: 32px; object-fit: cover; border-radius: 3px; border: 1px solid #cbd5e1;" />` : '<span style="color: #94a3b8; font-size: 8px;">-</span>'}
+              </td>
+              <td style="font-size: 9.5px; color: #334155; vertical-align: middle;">${m.notes || '-'}</td>
+              <td style="text-align: center; font-weight: bold; vertical-align: middle;">${m.qty}</td>
+              <td style="text-align: right; font-family: monospace; vertical-align: middle;">฿${m.unitPrice.toLocaleString()}</td>
+              <td style="text-align: right; font-weight: 700; font-family: monospace; vertical-align: middle;">฿${m.lineTotal.toLocaleString()}</td>
+            </tr>
+          `).join('')}
+        </tbody>
+        <tfoot>
+          <tr style="background: #f8fafc; font-weight: bold; border-top: 1.5px solid #0f172a;">
+            <td colspan="5" style="text-align: right; padding: 4px 8px; font-size: 10px;">ยอดรวมสมาชิกทั้งทีม: ${order.teamMembers.length} ท่าน</td>
+            <td style="text-align: center; font-size: 10.5px;">${order.qty} ตัว</td>
+            <td></td>
+            <td style="text-align: right; padding: 4px 8px; font-size: 11px; color: #b45309;">฿${order.totalPrice.toLocaleString()}</td>
+          </tr>
+        </tfoot>
+      </table>
+    ` : `
     <!-- TAILORING MEASUREMENTS & SPECIFICATIONS -->
     <table class="tailoring-grid">
       <tr>
@@ -1132,6 +1183,7 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
         `).join('')}
       </tbody>
     </table>
+    `}
 
     <table style="width: 100%; border-collapse: collapse; margin-bottom: 15px;">
       <tr>
@@ -1254,6 +1306,150 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
         setTimeout(() => {
           iframe.contentWindow?.print();
         }, 500);
+      }
+    }
+  };
+
+  const generateTailorPhotoSheetsHtml = (order: CustomMadeOrder, specificMemberId?: string) => {
+    const members = (order.teamMembers && order.teamMembers.length > 0)
+      ? (specificMemberId ? order.teamMembers.filter(m => m.id === specificMemberId) : order.teamMembers)
+      : [];
+
+    if (members.length === 0) {
+      return `<html><body><h3 style="font-family: sans-serif; text-align: center; padding: 40px;">ไม่พบข้อมูลสมาชิกในทีม</h3></body></html>`;
+    }
+
+    return `<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <title>ใบงานวัดตัวช่างตัดเย็บ (รายบุคคล) - ${order.orderNo}</title>
+    <style>
+      @page { size: A4 portrait; margin: 8mm 12mm; }
+      * { box-sizing: border-box; }
+      body { font-family: 'Sarabun', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 12px; line-height: 1.4; color: #1e293b; margin: 0; padding: 0; }
+      .sheet-page { min-height: 275mm; max-height: 285mm; display: flex; flex-direction: column; justify-content: space-between; page-break-after: always; padding-bottom: 5mm; }
+      .sheet-page:last-child { page-break-after: avoid; }
+      
+      .top-header { border-bottom: 2.5px solid #065f46; padding-bottom: 8px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: flex-start; }
+      .brand-title { font-size: 16px; font-weight: 900; color: #065f46; text-transform: uppercase; }
+      .brand-sub { font-size: 10px; color: #64748b; }
+      .doc-badge { background: #ecfdf5; color: #065f46; border: 1.5px solid #10b981; padding: 4px 10px; border-radius: 8px; font-weight: 800; font-size: 12px; display: inline-block; }
+      
+      .member-box { background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
+      .member-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; }
+      
+      .photo-container { flex: 1; min-height: 180mm; max-height: 200mm; background: #ffffff; border: 2px dashed #94a3b8; border-radius: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 8px; text-align: center; overflow: hidden; }
+      .tailor-photo { max-height: 195mm; max-width: 100%; object-fit: contain; margin: 0 auto; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.08); }
+      
+      .tailor-signoff { border-top: 1.5px solid #e2e8f0; padding-top: 8px; margin-top: 10px; display: flex; justify-content: space-between; font-size: 11px; color: #475569; }
+      .sign-box { border-bottom: 1px dotted #94a3b8; width: 140px; display: inline-block; margin-left: 6px; }
+    </style>
+  </head>
+  <body>
+    ${members.map((m, idx) => `
+      <div class="sheet-page">
+        <div>
+          <!-- Header -->
+          <div class="top-header">
+            <div>
+              <div class="brand-title">${settings?.storeName || 'KORAT CAT x เรือนโคราชเฉลิมวัฒนา'}</div>
+              <div class="brand-sub">${settings?.subTitle || 'Haute Couture & Heritage Craft Boutique'} | โทร: ${settings?.phone || '044-XXXXXX'}</div>
+              <div style="font-size: 11px; color: #475569; margin-top: 2px;">
+                👥 ทีม/หน่วยงาน: <b style="color: #0f172a; font-size: 12px;">${order.teamName || order.itemDescription}</b>
+              </div>
+            </div>
+            <div style="text-align: right;">
+              <div class="doc-badge">✂️ ใบงานช่างตัดเย็บ (ภาพใหญ่รายบุคคล)</div>
+              <div style="font-size: 11px; font-weight: bold; font-family: monospace; color: #065f46; margin-top: 3px;">
+                เลขที่: ${order.orderNo} | ลำดับที่: #${idx + 1} / ${members.length}
+              </div>
+              <div style="font-size: 10px; color: #64748b;">
+                วันนัดรับสินค้า: <b style="color: #b45309;">${order.dueDate || '-'}</b>
+              </div>
+            </div>
+          </div>
+
+          <!-- Member Details Box -->
+          <div class="member-box">
+            <div class="member-grid">
+              <div>
+                <div style="font-size: 15px; font-weight: 800; color: #0f172a;">
+                  👤 ชื่อลูกค้า: ${m.name}
+                </div>
+                <div style="font-size: 12px; color: #475569; margin-top: 2px;">
+                  📞 เบอร์โทรศัพท์: <span style="font-family: monospace; font-weight: bold;">${m.phone || '-'}</span>
+                  &nbsp;|&nbsp; ผู้ประสานงาน: ${order.customerName} (${order.customerPhone})
+                </div>
+                <div style="font-size: 12.5px; font-weight: bold; color: #b45309; margin-top: 4px; background: #fffbeb; padding: 4px 8px; border-radius: 6px; border: 1px solid #fde68a;">
+                  📐 ขนาดสัดส่วน / หมายเหตุช่าง: ${m.notes || 'ดูรายละเอียดจากภาพด้านล่าง'}
+                </div>
+              </div>
+              <div style="text-align: right; border-left: 1px solid #e2e8f0; padding-left: 12px;">
+                <div style="font-size: 12px; color: #64748b;">จำนวนสั่งตัด:</div>
+                <div style="font-size: 20px; font-weight: 900; color: #065f46; font-family: monospace;">
+                  ${m.qty} <span style="font-size: 12px; font-weight: normal;">ตัว</span>
+                </div>
+                <div style="font-size: 11px; font-family: monospace; color: #64748b;">
+                  ฿${(m.lineTotal || (m.qty * m.unitPrice)).toLocaleString()} บาท
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Large Measurement Photo -->
+          <div class="photo-container">
+            ${m.photoUrl ? `
+              <img src="${m.photoUrl}" alt="Customer Measurement Photo" class="tailor-photo" />
+            ` : `
+              <div style="color: #94a3b8; font-size: 13px; font-weight: bold;">
+                📷 ไม่มีภาพถ่ายแนบสำหรับสมาชิกท่านนี้<br>
+                <span style="font-size: 11px; font-weight: normal; color: #cbd5e1;">(โปรดดูข้อมูลสัดส่วนที่ระบุด้านบน)</span>
+              </div>
+            `}
+          </div>
+        </div>
+
+        <!-- Tailor Signoff Footer -->
+        <div class="tailor-signoff">
+          <div>ช่างผู้ตัดเย็บ: <span class="sign-box"></span></div>
+          <div>วันที่ตัดเย็บเสร็จ: <span class="sign-box"></span></div>
+          <div>ตรวจรับคุณภาพ QC: <span class="sign-box" style="width: 80px;">[  ] ผ่าน</span></div>
+        </div>
+      </div>
+    `).join('')}
+  </body>
+</html>`;
+  };
+
+  const handlePrintTailorPhotoSheets = (order: CustomMadeOrder, specificMemberId?: string) => {
+    const htmlContent = generateTailorPhotoSheetsHtml(order, specificMemberId);
+    const w = window.open('', '_blank');
+    if (w) {
+      w.document.write(htmlContent);
+      w.document.close();
+      w.focus();
+      setTimeout(() => w.print(), 350);
+    } else {
+      let iframe = document.getElementById('print-workorder-iframe') as HTMLIFrameElement;
+      if (!iframe) {
+        iframe = document.createElement('iframe');
+        iframe.id = 'print-workorder-iframe';
+        iframe.style.position = 'fixed';
+        iframe.style.right = '0';
+        iframe.style.bottom = '0';
+        iframe.style.width = '0px';
+        iframe.style.height = '0px';
+        iframe.style.border = 'none';
+        document.body.appendChild(iframe);
+      }
+      const doc = iframe.contentWindow?.document;
+      if (doc) {
+        doc.open();
+        doc.write(htmlContent);
+        doc.close();
+        iframe.contentWindow?.focus();
+        setTimeout(() => iframe.contentWindow?.print(), 500);
       }
     }
   };
@@ -1476,8 +1672,14 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                     <div>
                       <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800">
                         <div>
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-mono font-bold text-sm text-amber-400">{order.orderNo}</span>
+                            {(order.orderType === 'TEAM' || (order.teamMembers && order.teamMembers.length > 0)) && (
+                              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-teal-500/20 text-teal-300 border border-teal-500/40 inline-flex items-center gap-1">
+                                <Users className="w-3 h-3" />
+                                <span>ทีม ({order.teamMembers?.length || 0} คน)</span>
+                              </span>
+                            )}
                             <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
                               order.status === 'COMPLETED' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
                               order.status === 'READY_FOR_PICKUP' ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 animate-pulse' :
@@ -1993,6 +2195,90 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto space-y-4 text-xs">
+              {/* Group / Team Order Detail View */}
+              {(viewingMeasurementOrder.orderType === 'TEAM' || (viewingMeasurementOrder.teamMembers && viewingMeasurementOrder.teamMembers.length > 0)) ? (
+                <div className="space-y-3">
+                  <div className="p-3 bg-emerald-950/40 border border-emerald-500/30 rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                    <div>
+                      <div className="font-extrabold text-white text-xs flex items-center gap-1.5">
+                        <Users className="w-4 h-4 text-emerald-400" />
+                        <span>ทีม/องค์กร: {viewingMeasurementOrder.teamName || viewingMeasurementOrder.itemDescription}</span>
+                      </div>
+                      <div className="text-[11px] text-emerald-300/80 mt-0.5">
+                        ผู้ประสานงาน: {viewingMeasurementOrder.customerName} ({viewingMeasurementOrder.customerPhone}) • สมาชิก {viewingMeasurementOrder.teamMembers?.length || 0} คน • รวม {viewingMeasurementOrder.qty} ตัว
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => handlePrintTailorPhotoSheets(viewingMeasurementOrder)}
+                      className="px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition active:scale-95 shrink-0"
+                    >
+                      <Printer className="w-3.5 h-3.5" />
+                      <span>🖨️ พิมพ์ใบช่างภาพใหญ่ทุกท่าน ({viewingMeasurementOrder.teamMembers?.length || 0} แผ่น)</span>
+                    </button>
+                  </div>
+
+                  <div className="bg-slate-950 rounded-2xl border border-slate-800 overflow-hidden">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-900 text-slate-300 font-bold border-b border-slate-800">
+                        <tr>
+                          <th className="p-2.5 text-center w-8">#</th>
+                          <th className="p-2.5 w-36">ชื่อสมาชิก</th>
+                          <th className="p-2.5 w-28">เบอร์โทร</th>
+                          <th className="p-2.5 text-center w-20">รูปวัดตัว</th>
+                          <th className="p-2.5">สัดส่วน / หมายเหตุ</th>
+                          <th className="p-2.5 text-center w-16">จำนวน</th>
+                          <th className="p-2.5 text-right w-24">รวมเงิน</th>
+                          <th className="p-2.5 text-center w-24">พิมพ์ใบช่าง</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800">
+                        {viewingMeasurementOrder.teamMembers?.map((m, idx) => (
+                          <tr key={m.id || idx} className="hover:bg-slate-900/50">
+                            <td className="p-2.5 text-center font-bold text-slate-400 font-mono">{idx + 1}</td>
+                            <td className="p-2.5 font-bold text-white">{m.name}</td>
+                            <td className="p-2.5 font-mono text-slate-400 text-[11px]">{m.phone || '-'}</td>
+                            <td className="p-2.5 text-center">
+                              {m.photoUrl ? (
+                                <img
+                                  src={m.photoUrl}
+                                  alt="Member"
+                                  className="w-9 h-9 rounded-lg object-cover border border-emerald-400 shadow mx-auto cursor-pointer"
+                                  onClick={() => {
+                                    const w = window.open('');
+                                    w?.document.write(`<img src="${m.photoUrl}" style="max-width:100%;" />`);
+                                  }}
+                                  title="คลิกเพื่อดูภาพขยาย"
+                                />
+                              ) : (
+                                <span className="text-slate-500 text-[10px]">-</span>
+                              )}
+                            </td>
+                            <td className="p-2.5 text-amber-200/90 font-mono text-[11px]">{m.notes || '-'}</td>
+                            <td className="p-2.5 text-center font-bold font-mono">{m.qty} ตัว</td>
+                            <td className="p-2.5 text-right font-mono font-bold text-amber-400">
+                              ฿{(m.lineTotal || (m.qty * m.unitPrice)).toLocaleString()}
+                            </td>
+                            <td className="p-2.5 text-center">
+                              <button
+                                type="button"
+                                onClick={() => handlePrintTailorPhotoSheets(viewingMeasurementOrder, m.id)}
+                                className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 border border-emerald-500/30 rounded-lg text-[10px] font-bold flex items-center justify-center gap-1 mx-auto transition"
+                                title="พิมพ์ใบงานวัดตัวภาพใหญ่เฉพาะสมาชิกท่านนี้"
+                              >
+                                <Printer className="w-3 h-3" />
+                                <span>พิมพ์</span>
+                              </button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
+
               {/* Multi-item breakdown if available */}
               {viewingMeasurementOrder.items && viewingMeasurementOrder.items.length > 0 && (
                 <div className="p-3 bg-slate-950 rounded-2xl border border-slate-800 space-y-2">
@@ -2179,6 +2465,16 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                   <Printer className="w-3.5 h-3.5" />
                   <span>🖨️ พิมพ์ใบสั่งตัด (A4)</span>
                 </button>
+                {(viewingMeasurementOrder.orderType === 'TEAM' || (viewingMeasurementOrder.teamMembers && viewingMeasurementOrder.teamMembers.length > 0)) && (
+                  <button
+                    type="button"
+                    onClick={() => handlePrintTailorPhotoSheets(viewingMeasurementOrder)}
+                    className="px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow active:scale-95"
+                  >
+                    <Scissors className="w-3.5 h-3.5" />
+                    <span>✂️ พิมพ์ใบงานช่างภาพใหญ่ ({viewingMeasurementOrder.teamMembers?.length || 0} แผ่น)</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleDownloadWorkOrderA4(viewingMeasurementOrder)}

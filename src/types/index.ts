@@ -374,6 +374,17 @@ export interface CustomOrderMeasurements {
   customDimension?: string; // เช่น ขนาดหมวก / กระเป๋า / ผ้าพันคอ
 }
 
+export interface CustomOrderTeamMember {
+  id: string;
+  name: string;
+  phone?: string;
+  photoUrl?: string; // แนบรูปถ่ายสัดส่วนที่ไปวัดตัวมา (เช่น รูปถ่ายลูกค้าพร้อมเขียนสัดส่วนกำกับไว้)
+  notes?: string;    // สัดส่วน / หมายเหตุ เช่น อก 42.5, ยาว 28, ไหล่ 5.5
+  qty: number;
+  unitPrice: number;
+  lineTotal: number;
+}
+
 export interface CustomOrderItem {
   id: string;
   categoryType?: CustomOrderCategory;
@@ -422,6 +433,11 @@ export interface CustomMadeOrder {
   finalPaidAt?: string;
   notes?: string;
   items?: CustomOrderItem[]; // รายการสินค้าที่สั่งตัด (รองรับ 1 คนสั่งหลายชิ้นพร้อมกัน)
+  
+  // โหมดสั่งตัดแบบเป็นทีม / ยกเซ็ท (Group / Team Custom Orders)
+  orderType?: 'INDIVIDUAL' | 'TEAM'; // 'INDIVIDUAL' = สั่งตัดเดี่ยว, 'TEAM' = สั่งตัดแบบเป็นทีม
+  teamName?: string; // ชื่อทีม / หน่วยงาน / องค์กร เช่น ทีมเสื้อฮาวายเรือนโคราช
+  teamMembers?: CustomOrderTeamMember[]; // รายชื่อสมาชิกในทีม พร้อมรูปวัดตัวและยอดเงิน
 }
 
 export interface PromotionRule {

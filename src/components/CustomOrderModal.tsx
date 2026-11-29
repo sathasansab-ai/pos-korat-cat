@@ -12,6 +12,7 @@ import {
   Calendar,
   Phone,
   User,
+  Users,
   Upload,
   Image as ImageIcon,
   Ruler,
@@ -21,12 +22,15 @@ import {
   QrCode,
   Download,
   Trash2,
-  Camera
+  Camera,
+  CreditCard,
+  Banknote
 } from 'lucide-react';
 import { db } from '../db';
 import type { 
   CustomMadeOrder, 
   CustomOrderItem,
+  CustomOrderTeamMember,
   StoreSettings, 
   Order, 
   Shift, 
@@ -120,6 +124,22 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     }
   ]);
   const [activeItemIndex, setActiveItemIndex] = useState(0);
+
+  // Group / Team Custom Orders State
+  const [orderType, setOrderType] = useState<'INDIVIDUAL' | 'TEAM'>('INDIVIDUAL');
+  const [teamName, setTeamName] = useState('');
+  const [teamMembers, setTeamMembers] = useState<CustomOrderTeamMember[]>([
+    {
+      id: `member-${Date.now()}-1`,
+      name: '',
+      phone: '',
+      photoUrl: '',
+      notes: '',
+      qty: 1,
+      unitPrice: 250,
+      lineTotal: 250
+    }
+  ]);
 
   // Category & Tailoring Measurements (for backwards compat and current active item)
   const [categoryType, setCategoryType] = useState<CustomOrderCategory>('SHIRT');
@@ -333,6 +353,20 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
       }
     ]);
     setActiveItemIndex(0);
+    setOrderType('INDIVIDUAL');
+    setTeamName('');
+    setTeamMembers([
+      {
+        id: `member-${Date.now()}-1`,
+        name: '',
+        phone: '',
+        photoUrl: '',
+        notes: '',
+        qty: 1,
+        unitPrice: 250,
+        lineTotal: 250
+      }
+    ]);
   };
 
   useEffect(() => {
@@ -550,6 +584,84 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     }
   };
 
+  // Team custom order handlers
+  const handleAddTeamMember = () => {
+    const nextIdx = teamMembers.length + 1;
+    const defaultPrice = teamMembers.length > 0 ? (teamMembers[teamMembers.length - 1].unitPrice || 250) : 250;
+    const newMember: CustomOrderTeamMember = {
+      id: `member-${Date.now()}-${nextIdx}`,
+      name: '',
+      phone: '',
+      photoUrl: '',
+      notes: '',
+      qty: 1,
+      unitPrice: defaultPrice,
+      lineTotal: defaultPrice
+    };
+    const nextList = [...teamMembers, newMember];
+    setTeamMembers(nextList);
+    const newTotal = nextList.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+    setTotalPrice(newTotal);
+    if (paymentType === 'FULL') {
+      setDepositAmount(newTotal);
+    } else {
+      setDepositAmount(Math.round(newTotal / 2));
+    }
+  };
+
+  const handleRemoveTeamMember = (index: number) => {
+    if (teamMembers.length <= 1) {
+      alert('คำสั่งผลิตแบบเป็นทีมต้องมีสมาชิกอย่างน้อย 1 ท่าน');
+      return;
+    }
+    const nextList = teamMembers.filter((_, i) => i !== index);
+    setTeamMembers(nextList);
+    const newTotal = nextList.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+    setTotalPrice(newTotal);
+    if (paymentType === 'FULL') {
+      setDepositAmount(newTotal);
+    } else {
+      setDepositAmount(Math.round(newTotal / 2));
+    }
+  };
+
+  const handleUpdateTeamMember = (index: number, updates: Partial<CustomOrderTeamMember>) => {
+    setTeamMembers(prev => {
+      const next = [...prev];
+      const cur = next[index];
+      if (!cur) return prev;
+      const qty = updates.qty !== undefined ? Math.max(1, updates.qty) : cur.qty;
+      const unitPrice = updates.unitPrice !== undefined ? Math.max(0, updates.unitPrice) : cur.unitPrice;
+      const lineTotal = qty * unitPrice;
+      next[index] = {
+        ...cur,
+        ...updates,
+        qty,
+        unitPrice,
+        lineTotal
+      };
+      const newTotal = next.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+      setTotalPrice(newTotal);
+      if (paymentType === 'FULL') {
+        setDepositAmount(newTotal);
+      } else {
+        setDepositAmount(Math.round(newTotal / 2));
+      }
+      return next;
+    });
+  };
+
+  const handleTeamMemberPhotoUpload = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const base64 = await ImageOptimizer.resizeAndCompress(file, 900, 900, 0.85);
+      handleUpdateTeamMember(index, { photoUrl: base64 });
+    } catch {
+      alert('ไม่สามารถประมวลผลรูปภาพได้');
+    }
+  };
+
   const updateMeasurement = (key: keyof CustomOrderMeasurements, value: string) => {
     updateActiveMeasurement(key, value);
     setMeasurements(prev => ({ ...prev, [key]: value }));
@@ -563,6 +675,84 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
       const base64 = await ImageOptimizer.resizeAndCompress(file, 800, 800, 0.85);
       setReferenceImageUrl(base64);
       handleUpdateActiveItem({ referenceImageUrl: base64 });
+    } catch {
+      alert('ไม่สามารถประมวลผลรูปภาพได้');
+    }
+  };
+
+  // Team custom order handlers
+  const handleAddTeamMember = () => {
+    const nextIdx = teamMembers.length + 1;
+    const defaultPrice = teamMembers.length > 0 ? (teamMembers[teamMembers.length - 1].unitPrice || 250) : 250;
+    const newMember: CustomOrderTeamMember = {
+      id: `member-${Date.now()}-${nextIdx}`,
+      name: '',
+      phone: '',
+      photoUrl: '',
+      notes: '',
+      qty: 1,
+      unitPrice: defaultPrice,
+      lineTotal: defaultPrice
+    };
+    const nextList = [...teamMembers, newMember];
+    setTeamMembers(nextList);
+    const newTotal = nextList.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+    setTotalPrice(newTotal);
+    if (paymentType === 'FULL') {
+      setDepositAmount(newTotal);
+    } else {
+      setDepositAmount(Math.round(newTotal / 2));
+    }
+  };
+
+  const handleRemoveTeamMember = (index: number) => {
+    if (teamMembers.length <= 1) {
+      alert('คำสั่งผลิตแบบเป็นทีมต้องมีสมาชิกอย่างน้อย 1 ท่าน');
+      return;
+    }
+    const nextList = teamMembers.filter((_, i) => i !== index);
+    setTeamMembers(nextList);
+    const newTotal = nextList.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+    setTotalPrice(newTotal);
+    if (paymentType === 'FULL') {
+      setDepositAmount(newTotal);
+    } else {
+      setDepositAmount(Math.round(newTotal / 2));
+    }
+  };
+
+  const handleUpdateTeamMember = (index: number, updates: Partial<CustomOrderTeamMember>) => {
+    setTeamMembers(prev => {
+      const next = [...prev];
+      const cur = next[index];
+      if (!cur) return prev;
+      const qty = updates.qty !== undefined ? Math.max(1, updates.qty) : cur.qty;
+      const unitPrice = updates.unitPrice !== undefined ? Math.max(0, updates.unitPrice) : cur.unitPrice;
+      const lineTotal = qty * unitPrice;
+      next[index] = {
+        ...cur,
+        ...updates,
+        qty,
+        unitPrice,
+        lineTotal
+      };
+      const newTotal = next.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+      setTotalPrice(newTotal);
+      if (paymentType === 'FULL') {
+        setDepositAmount(newTotal);
+      } else {
+        setDepositAmount(Math.round(newTotal / 2));
+      }
+      return next;
+    });
+  };
+
+  const handleTeamMemberPhotoUpload = async (index: number, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const base64 = await ImageOptimizer.resizeAndCompress(file, 900, 900, 0.85);
+      handleUpdateTeamMember(index, { photoUrl: base64 });
     } catch {
       alert('ไม่สามารถประมวลผลรูปภาพได้');
     }
@@ -587,47 +777,106 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     const shiftId = activeShift.id;
 
     const orderNo = `CUST-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
-    const effectiveDeposit = paymentType === 'FULL' ? totalPrice : depositAmount;
-    const balanceDue = Math.max(0, totalPrice - effectiveDeposit);
+    
+    let newOrder: CustomMadeOrder;
+    let effectiveDeposit: number;
+    let balanceDue: number;
 
-    const primaryItem = orderItems[0] || {};
-    const effectiveCategory = primaryItem.categoryType || 'SHIRT';
-    const effectiveDescription = orderItems.length === 1
-      ? (primaryItem.itemDescription || 'สั่งตัดพิเศษ')
-      : `${primaryItem.itemDescription || 'สั่งตัดพิเศษ'} (รวม ${orderItems.length} รายการ)`;
-    const effectiveTotalQty = orderItems.reduce((sum, it) => sum + (it.qty || 1), 0);
+    if (orderType === 'TEAM') {
+      if (!teamName.trim()) {
+        alert('กรุณากรอกชื่อทีม / หน่วยงาน (เช่น ทีมเสื้อฮาวายเรือนโคราช)');
+        return;
+      }
+      if (!customerName.trim() || !customerPhone.trim()) {
+        alert('กรุณากรอกชื่อผู้ประสานงานหลัก และเบอร์โทรศัพท์สำหรับติดต่อ');
+        return;
+      }
+      const validMembers = teamMembers.filter(m => m.name.trim());
+      if (validMembers.length === 0) {
+        alert('กรุณาระบุชื่อสมาชิกในทีมอย่างน้อย 1 ท่าน');
+        return;
+      }
+      const teamTotalQty = teamMembers.reduce((sum, m) => sum + (m.qty || 1), 0);
+      const teamTotalPrice = teamMembers.reduce((sum, m) => sum + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+      if (teamTotalPrice <= 0) {
+        alert('ยอดสั่งผลิตรวมต้องมากกว่า 0 บาท');
+        return;
+      }
 
-    const newOrder: CustomMadeOrder = {
-      id: `co-${Date.now()}`,
-      orderNo,
-      createdAt: new Date().toISOString(),
-      staffName: cashierName,
-      branch: activeShift.branch || 'SHOP',
-      customerId: selectedCustomerId,
-      customerName: customerName.trim(),
-      customerPhone: customerPhone.trim(),
-      customerGender,
-      categoryType: effectiveCategory,
-      measurements: primaryItem.measurements || measurements,
-      referenceImageUrl: primaryItem.referenceImageUrl || referenceImageUrl || undefined,
-      fabricType: primaryItem.fabricType || fabricType.trim() || undefined,
-      specialInstructions: primaryItem.specialInstructions || specialInstructions.trim() || undefined,
-      deliveryMethod,
-      shippingAddress: deliveryMethod === 'SHIPPING_ADDRESS' ? shippingAddress.trim() : undefined,
-      dueDate,
-      itemDescription: effectiveDescription,
-      qty: effectiveTotalQty,
-      totalPrice,
-      depositAmount: effectiveDeposit,
-      balanceDue,
-      depositPaymentMethod: paymentMethod,
-      status: 'PENDING_PRODUCTION',
-      notes: notes.trim(),
-      items: orderItems,
-      paymentType,
-      sizeMode: primaryItem.sizeMode || 'STANDARD',
-      standardSize: primaryItem.standardSize || 'M'
-    };
+      effectiveDeposit = paymentType === 'FULL' ? teamTotalPrice : depositAmount;
+      balanceDue = Math.max(0, teamTotalPrice - effectiveDeposit);
+
+      newOrder = {
+        id: `co-${Date.now()}`,
+        orderNo,
+        createdAt: new Date().toISOString(),
+        staffName: cashierName,
+        branch: activeShift.branch || 'SHOP',
+        customerId: selectedCustomerId,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        customerGender,
+        categoryType: 'SET',
+        deliveryMethod,
+        shippingAddress: deliveryMethod === 'SHIPPING_ADDRESS' ? shippingAddress.trim() : undefined,
+        dueDate,
+        itemDescription: `${teamName.trim()} (สั่งตัดทีม ${teamMembers.length} คน รวม ${teamTotalQty} ตัว)`,
+        qty: teamTotalQty,
+        totalPrice: teamTotalPrice,
+        depositAmount: effectiveDeposit,
+        balanceDue,
+        depositPaymentMethod: paymentMethod,
+        status: 'PENDING_PRODUCTION',
+        notes: notes.trim(),
+        paymentType,
+        orderType: 'TEAM',
+        teamName: teamName.trim(),
+        teamMembers: teamMembers
+      };
+    } else {
+      effectiveDeposit = paymentType === 'FULL' ? totalPrice : depositAmount;
+      balanceDue = Math.max(0, totalPrice - effectiveDeposit);
+
+      const primaryItem = orderItems[0] || {};
+      const effectiveCategory = primaryItem.categoryType || 'SHIRT';
+      const effectiveDescription = orderItems.length === 1
+        ? (primaryItem.itemDescription || 'สั่งตัดพิเศษ')
+        : `${primaryItem.itemDescription || 'สั่งตัดพิเศษ'} (รวม ${orderItems.length} รายการ)`;
+      const effectiveTotalQty = orderItems.reduce((sum, it) => sum + (it.qty || 1), 0);
+
+      newOrder = {
+        id: `co-${Date.now()}`,
+        orderNo,
+        createdAt: new Date().toISOString(),
+        staffName: cashierName,
+        branch: activeShift.branch || 'SHOP',
+        customerId: selectedCustomerId,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        customerGender,
+        categoryType: effectiveCategory,
+        measurements: primaryItem.measurements || measurements,
+        referenceImageUrl: primaryItem.referenceImageUrl || referenceImageUrl || undefined,
+        fabricType: primaryItem.fabricType || fabricType.trim() || undefined,
+        specialInstructions: primaryItem.specialInstructions || specialInstructions.trim() || undefined,
+        deliveryMethod,
+        shippingAddress: deliveryMethod === 'SHIPPING_ADDRESS' ? shippingAddress.trim() : undefined,
+        dueDate,
+        itemDescription: effectiveDescription,
+        qty: effectiveTotalQty,
+        totalPrice,
+        depositAmount: effectiveDeposit,
+        balanceDue,
+        depositPaymentMethod: paymentMethod,
+        status: 'PENDING_PRODUCTION',
+        notes: notes.trim(),
+        items: orderItems,
+        paymentType,
+        orderType: 'INDIVIDUAL',
+        sizeMode: primaryItem.sizeMode || 'STANDARD',
+        standardSize: primaryItem.standardSize || 'M'
+      };
+    }
 
     // 1. บันทึกลงตารางงานสั่งผลิต
     await db.customOrders.add(newOrder);
@@ -850,6 +1099,56 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
             </tr>
           </table>
 
+          ${order.orderType === 'TEAM' && order.teamMembers && order.teamMembers.length > 0 ? `
+            <!-- TEAM WORK ORDER VIEW -->
+            <div style="background: #f0fdf4; border: 1.5px solid #10b981; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px;">
+              <div style="font-size: 13px; font-weight: 800; color: #065f46;">
+                👥 คำสั่งผลิตและวัดตัวแบบเป็นทีม / องค์กร: ${order.teamName || order.itemDescription}
+              </div>
+              <div style="font-size: 10px; color: #047857; margin-top: 2px;">
+                ผู้ประสานงานหลัก: <b>${order.customerName}</b> | โทร: <b>${order.customerPhone}</b> | จำนวนสมาชิก: <b>${order.teamMembers.length} ท่าน</b> | รวมทั้งสิ้น: <b>${order.qty} ตัว</b>
+              </div>
+            </div>
+
+            <table class="items-table" style="margin-bottom: 10px; width: 100%;">
+              <thead>
+                <tr>
+                  <th style="width: 28px; text-align: center;">#</th>
+                  <th style="width: 140px;">ชื่อลูกค้า / สมาชิก</th>
+                  <th style="width: 90px;">เบอร์โทร</th>
+                  <th style="width: 48px; text-align: center;">รูปวัดตัว</th>
+                  <th>สัดส่วนวัดตัว / หมายเหตุ</th>
+                  <th style="width: 45px; text-align: center;">จำนวน</th>
+                  <th style="width: 70px; text-align: right;">ราคา/ตัว</th>
+                  <th style="width: 80px; text-align: right;">รวมเงิน</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${order.teamMembers.map((m, idx) => `
+                  <tr>
+                    <td style="text-align: center; font-weight: bold; vertical-align: middle;">${idx + 1}</td>
+                    <td style="font-weight: 700; color: #0f172a; vertical-align: middle;">${m.name}</td>
+                    <td style="font-family: monospace; font-size: 9.5px; vertical-align: middle;">${m.phone || '-'}</td>
+                    <td style="text-align: center; padding: 2px; vertical-align: middle;">
+                      ${m.photoUrl ? `<img src="${m.photoUrl}" style="width: 32px; height: 32px; object-fit: cover; border-radius: 3px; border: 1px solid #cbd5e1;" />` : '<span style="color: #94a3b8; font-size: 8px;">-</span>'}
+                    </td>
+                    <td style="font-size: 9.5px; color: #334155; vertical-align: middle;">${m.notes || '-'}</td>
+                    <td style="text-align: center; font-weight: bold; vertical-align: middle;">${m.qty}</td>
+                    <td style="text-align: right; font-family: monospace; vertical-align: middle;">฿${m.unitPrice.toLocaleString()}</td>
+                    <td style="text-align: right; font-weight: 700; font-family: monospace; vertical-align: middle;">฿${m.lineTotal.toLocaleString()}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+              <tfoot>
+                <tr style="background: #f8fafc; font-weight: bold; border-top: 1.5px solid #0f172a;">
+                  <td colspan="5" style="text-align: right; padding: 4px 8px; font-size: 10px;">ยอดรวมสมาชิกทั้งทีม: ${order.teamMembers.length} ท่าน</td>
+                  <td style="text-align: center; font-size: 10.5px;">${order.qty} ตัว</td>
+                  <td></td>
+                  <td style="text-align: right; padding: 4px 8px; font-size: 11px; color: #b45309;">฿${order.totalPrice.toLocaleString()}</td>
+                </tr>
+              </tfoot>
+            </table>
+          ` : `
           <!-- TAILORING MEASUREMENTS & SPECIFICATIONS -->
           <table class="tailoring-grid">
             <tr>
@@ -1048,6 +1347,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
               `).join('')}
             </tbody>
           </table>
+          `}
 
           <table style="width: 100%; border-collapse: collapse; margin-bottom: 15px;">
             <tr>
@@ -1354,8 +1654,453 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                 </div>
               )}
 
-              {/* 2-COLUMN LAYOUT: FORM INPUTS (LEFT) vs LIVE MANNEQUIN INFOGRAPHIC (RIGHT) */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              {/* Mode Switch: 👤 สั่งตัดรายบุคคล vs 👥 สั่งตัดแบบเป็นทีม (ยกเซ็ท / กลุ่ม) */}
+              <div className="grid grid-cols-2 gap-3 p-1.5 bg-slate-950/80 rounded-2xl border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType('INDIVIDUAL');
+                    const indTotal = orderItems.reduce((acc, it) => acc + (it.lineTotal || (it.qty * it.unitPrice)), 0);
+                    setTotalPrice(indTotal);
+                    setDepositAmount(paymentType === 'FULL' ? indTotal : Math.round(indTotal / 2));
+                  }}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 border ${
+                    orderType === 'INDIVIDUAL'
+                      ? 'bg-amber-600 text-white border-amber-500 shadow-md ring-2 ring-amber-400/50'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  <User className="w-4 h-4" />
+                  <span>👤 สั่งตัดรายบุคคล (Individual Order)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType('TEAM');
+                    const teamTotal = teamMembers.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
+                    setTotalPrice(teamTotal);
+                    setDepositAmount(paymentType === 'FULL' ? teamTotal : Math.round(teamTotal / 2));
+                  }}
+                  className={`py-2.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 border ${
+                    orderType === 'TEAM'
+                      ? 'bg-gradient-to-r from-emerald-600 to-teal-600 text-white border-emerald-500 shadow-md ring-2 ring-emerald-400/50'
+                      : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Users className="w-4 h-4" />
+                  <span>👥 สั่งตัดแบบเป็นทีม / ยกเซ็ท (Group / Team Order)</span>
+                </button>
+              </div>
+
+              {orderType === 'TEAM' ? (
+                /* TEAM ORDER VIEW */
+                <div className="space-y-4">
+                  {/* Team Header & Coordinator Info Card */}
+                  <div className="p-4 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-3">
+                    <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-800">
+                      <span className="font-bold text-emerald-400 flex items-center gap-1.5">
+                        <Users className="w-4 h-4" />
+                        <span>ข้อมูลทีม / องค์กร และผู้ประสานงานหลัก:</span>
+                      </span>
+                      <span className="text-[10px] text-slate-400">
+                        * รองรับหลายท่านใน 1 ออเดอร์ พร้อมแนบรูปถ่ายวัดตัวและสรุปยอด
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <div className="md:col-span-1">
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          ชื่อทีม / องค์กร / งานสั่งผลิต *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={teamName}
+                          onChange={e => setTeamName(e.target.value)}
+                          placeholder="เช่น ทีมเสื้อฮาวายน้ำเงินเรือนโคราช, คณะครู..."
+                          className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white focus:ring-1 focus:ring-emerald-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          ชื่อผู้ประสานงาน / ผู้สั่งหลัก *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={customerName}
+                          onChange={e => setCustomerName(e.target.value)}
+                          placeholder="เช่น คุณวิภาวี (ตัวแทนทีม)"
+                          className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          เบอร์โทรศัพท์ผู้ประสานงาน *
+                        </label>
+                        <input
+                          type="tel"
+                          required
+                          value={customerPhone}
+                          onChange={e => setCustomerPhone(e.target.value)}
+                          placeholder="08X-XXX-XXXX"
+                          className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          📅 กำหนดส่งมอบ / วันนัดรับสินค้า *
+                        </label>
+                        <input
+                          type="date"
+                          required
+                          value={dueDate}
+                          onChange={e => setDueDate(e.target.value)}
+                          className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-xs text-white font-mono"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          📦 การรับมอบสินค้า
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setDeliveryMethod('PICKUP_SHOP')}
+                            className={`py-1.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                              deliveryMethod === 'PICKUP_SHOP'
+                                ? 'bg-emerald-600 text-white border-emerald-500 shadow-md'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            <span>🏪 รับที่หน้าร้าน</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDeliveryMethod('SHIPPING_ADDRESS')}
+                            className={`py-1.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                              deliveryMethod === 'SHIPPING_ADDRESS'
+                                ? 'bg-emerald-600 text-white border-emerald-500 shadow-md'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            <span>🚚 จัดส่งพัสดุ</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Interactive Team Members Table */}
+                  <div className="p-4 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-3">
+                    <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                      <div>
+                        <h4 className="text-xs font-bold text-white flex items-center gap-2">
+                          <span className="text-emerald-400 font-mono text-sm">#</span>
+                          <span>ตารางรายชื่อสมาชิก &amp; ข้อมูลวัดตัวรายบุคคล (Team Members List)</span>
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-bold border border-emerald-500/30">
+                            {teamMembers.length} คน
+                          </span>
+                        </h4>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          กรอกชื่อ, เบอร์โทร, แนบรูปถ่ายสัดส่วนที่ไปวัดตัวมา (พิมพ์ใหญ่ชัดเจนให้ช่างดูได้), ระบุจำนวนและราคา
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={handleAddTeamMember}
+                        className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition active:scale-95"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>+ เพิ่มสมาชิกในทีม</span>
+                      </button>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-900 text-slate-300 font-bold border-b border-slate-800">
+                          <tr>
+                            <th className="p-2.5 text-center w-10">#</th>
+                            <th className="p-2.5 w-44">ชื่อลูกค้า / สมาชิก *</th>
+                            <th className="p-2.5 w-32">เบอร์โทร</th>
+                            <th className="p-2.5 text-center w-28">แนบรูปวัดตัว</th>
+                            <th className="p-2.5 min-w-[200px]">หมายเหตุ / สัดส่วนวัดตัว</th>
+                            <th className="p-2.5 text-center w-20">จำนวน</th>
+                            <th className="p-2.5 text-right w-24">ราคา/ตัว</th>
+                            <th className="p-2.5 text-right w-28">รวมเงิน</th>
+                            <th className="p-2.5 text-center w-12">ลบ</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/60">
+                          {teamMembers.map((member, idx) => (
+                            <tr key={member.id} className="hover:bg-slate-900/50 transition">
+                              <td className="p-2.5 text-center font-bold text-slate-400 font-mono">
+                                {idx + 1}
+                              </td>
+                              <td className="p-2.5">
+                                <input
+                                  type="text"
+                                  required
+                                  value={member.name}
+                                  onChange={e => handleUpdateTeamMember(idx, { name: e.target.value })}
+                                  placeholder="เช่น คุณสามารถ..."
+                                  className="w-full px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white"
+                                />
+                              </td>
+                              <td className="p-2.5">
+                                <input
+                                  type="tel"
+                                  value={member.phone || ''}
+                                  onChange={e => handleUpdateTeamMember(idx, { phone: e.target.value })}
+                                  placeholder="08X-XXX-XXXX"
+                                  className="w-full px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white font-mono"
+                                />
+                              </td>
+                              <td className="p-2.5 text-center">
+                                {member.photoUrl ? (
+                                  <div className="relative inline-block group">
+                                    <img
+                                      src={member.photoUrl}
+                                      alt="Measurement"
+                                      className="w-10 h-10 rounded-lg object-cover border border-emerald-400 shadow cursor-pointer mx-auto"
+                                      onClick={() => {
+                                        const w = window.open('');
+                                        w?.document.write(`<img src="${member.photoUrl}" style="max-width:100%;" />`);
+                                      }}
+                                      title="คลิกเพื่อดูรูปขยาย"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUpdateTeamMember(idx, { photoUrl: '' })}
+                                      className="absolute -top-1.5 -right-1.5 w-4 h-4 bg-rose-600 hover:bg-rose-500 text-white rounded-full text-[10px] flex items-center justify-center font-bold"
+                                      title="ลบรูป"
+                                    >
+                                      ✕
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <label className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 cursor-pointer text-[11px] font-bold transition">
+                                    <Camera className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>แนบรูป</span>
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="hidden"
+                                      onChange={e => handleTeamMemberPhotoUpload(idx, e)}
+                                    />
+                                  </label>
+                                )}
+                              </td>
+                              <td className="p-2.5">
+                                <input
+                                  type="text"
+                                  value={member.notes || ''}
+                                  onChange={e => handleUpdateTeamMember(idx, { notes: e.target.value })}
+                                  placeholder="เช่น อก 42.5, ยาว 28, ไหล่ 5.5..."
+                                  className="w-full px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white"
+                                />
+                              </td>
+                              <td className="p-2.5 text-center">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  value={member.qty}
+                                  onChange={e => handleUpdateTeamMember(idx, { qty: parseInt(e.target.value) || 1 })}
+                                  className="w-16 px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white text-center font-mono font-bold"
+                                />
+                              </td>
+                              <td className="p-2.5 text-right">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={member.unitPrice}
+                                  onChange={e => handleUpdateTeamMember(idx, { unitPrice: parseFloat(e.target.value) || 0 })}
+                                  className="w-20 px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white text-right font-mono"
+                                />
+                              </td>
+                              <td className="p-2.5 text-right font-mono font-bold text-amber-400">
+                                ฿{(member.lineTotal || (member.qty * member.unitPrice)).toLocaleString()}
+                              </td>
+                              <td className="p-2.5 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveTeamMember(idx)}
+                                  className="p-1 text-slate-500 hover:text-rose-400 rounded-lg transition"
+                                  title="ลบแถวสมาชิก"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot className="bg-slate-900/80 font-bold border-t border-slate-700">
+                          <tr>
+                            <td colSpan={5} className="p-3 text-right text-slate-300">
+                              สรุปรวมทั้งทีม ({teamMembers.length} ท่าน):
+                            </td>
+                            <td className="p-3 text-center font-mono text-emerald-400">
+                              {teamMembers.reduce((s, m) => s + (m.qty || 1), 0)} ตัว
+                            </td>
+                            <td></td>
+                            <td className="p-3 text-right font-mono text-amber-400 text-sm">
+                              ฿{teamMembers.reduce((s, m) => s + (m.lineTotal || (m.qty * m.unitPrice)), 0).toLocaleString()}
+                            </td>
+                            <td></td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+
+                    <div className="pt-2 flex justify-start">
+                      <button
+                        type="button"
+                        onClick={handleAddTeamMember}
+                        className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>+ เพิ่มสมาชิกอีก 1 คน</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Team Order Payment Section */}
+                  <div className="p-4 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-3">
+                    <div className="flex items-center justify-between text-xs pb-2 border-b border-slate-800">
+                      <span className="font-bold text-amber-400 flex items-center gap-1.5">
+                        <CreditCard className="w-3.5 h-3.5" />
+                        <span>เงื่อนไขการชำระเงินงานสั่งตัดแบบเป็นทีม:</span>
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Payment Type */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          รูปแบบการรับชำระเงิน
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handlePaymentTypeToggle('DEPOSIT')}
+                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                              paymentType === 'DEPOSIT'
+                                ? 'bg-amber-600 text-white border-amber-500 shadow-md ring-2 ring-amber-400/40'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            <span>มัดจำ 50%</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePaymentTypeToggle('FULL')}
+                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                              paymentType === 'FULL'
+                                ? 'bg-emerald-600 text-white border-emerald-500 shadow-md ring-2 ring-emerald-400/40'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            <span>จ่ายเต็ม 100%</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Payment Method */}
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          ช่องทางการชำระ
+                        </label>
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMethod('PROMPTPAY')}
+                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                              paymentMethod === 'PROMPTPAY'
+                                ? 'bg-sky-600 text-white border-sky-500 shadow-md ring-2 ring-sky-400/40'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            <QrCode className="w-3.5 h-3.5" />
+                            <span>PromptPay QR</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMethod('CASH')}
+                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                              paymentMethod === 'CASH'
+                                ? 'bg-emerald-600 text-white border-emerald-500 shadow-md ring-2 ring-emerald-400/40'
+                                : 'bg-slate-800 text-slate-400 border-slate-700'
+                            }`}
+                          >
+                            <Banknote className="w-3.5 h-3.5" />
+                            <span>เงินสด</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {paymentMethod === 'PROMPTPAY' && depositAmount > 0 && (
+                      <div className="p-3 bg-slate-900 border border-sky-500/40 rounded-2xl flex flex-col sm:flex-row items-center gap-3.5 shadow-inner">
+                        <div className="bg-white p-2 rounded-xl flex-shrink-0 shadow">
+                          {qrImageUrl ? (
+                            <img
+                              src={qrImageUrl}
+                              alt="PromptPay QR"
+                              className="w-24 h-24 object-contain rounded-lg"
+                            />
+                          ) : (
+                            <div className="w-24 h-24 flex flex-col items-center justify-center text-slate-400 text-center p-1">
+                              <QrCode className="w-6 h-6 mb-1 text-slate-300" />
+                              <span className="text-[9px]">ไม่พบเลขพร้อมเพย์</span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex-1 text-center sm:text-left space-y-1">
+                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10.5px] font-bold border border-sky-500/40">
+                            <QrCode className="w-3 h-3" />
+                            <span>สแกนจ่ายค่าทีม ({paymentType === 'FULL' ? 'เต็มจำนวน 100%' : 'มัดจำ 50%'})</span>
+                          </div>
+                          <div className="text-xs font-bold text-white">
+                            ยอดชำระขณะนี้: <span className="font-mono text-emerald-400 text-base font-black">฿{depositAmount.toLocaleString()}</span>
+                          </div>
+                          <p className="text-[10px] text-slate-400 leading-relaxed">
+                            พร้อมเพย์: <b className="font-mono text-slate-200">{settings?.promptPayId || '-'}</b> ({settings?.storeName || 'KORAT CAT'})
+                            <br />• หน้าจอลูกค้า (Customer Display) จะแสดงยอดและ QR Code ทันที
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="p-3 bg-slate-900/90 rounded-xl border border-slate-800 flex flex-col sm:flex-row justify-between items-center gap-2">
+                      <div className="text-xs">
+                        <span className="text-slate-400">ยอดรวมทั้งสิ้น: </span>
+                        <span className="font-mono font-bold text-white">฿{totalPrice.toLocaleString()} บาท</span>
+                        <span className="text-slate-500 mx-2">|</span>
+                        <span className="text-emerald-400 font-bold">รับชำระมัดจำ/วันนี้: ฿{depositAmount.toLocaleString()} บาท</span>
+                        <span className="text-slate-500 mx-2">|</span>
+                        <span className="text-rose-400 font-bold">ยอดค้างชำระวันรับของ: ฿{Math.max(0, totalPrice - depositAmount).toLocaleString()} บาท</span>
+                      </div>
+
+                      <button
+                        type="submit"
+                        className="w-full sm:w-auto px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition active:scale-95"
+                      >
+                        <Check className="w-4 h-4" />
+                        <span>บันทึกใบสั่งผลิตแบบเป็นทีม (รับ ฿{depositAmount.toLocaleString()})</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                /* 2-COLUMN LAYOUT: FORM INPUTS (LEFT) vs LIVE MANNEQUIN INFOGRAPHIC (RIGHT) */
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
                 
                 {/* LEFT COLUMN: 7 Cols */}
                 <div className="lg:col-span-7 space-y-4">
@@ -2303,6 +3048,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                 </div>
 
               </div>
+              )}
             </form>
           )}
 

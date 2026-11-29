@@ -24,7 +24,9 @@ import {
   Award,
   MapPin,
   Globe,
-  Compass
+  Compass,
+  CalendarDays,
+  CheckSquare
 } from 'lucide-react';
 import { db } from '../db';
 import type { Order, Shift, StoreSettings, ConsignmentVendor, SalesChannel, GenderType, AgeRangeType, NationalityType, CustomMadeOrder } from '../types';
@@ -33,6 +35,7 @@ import { GoogleSheetsBridge } from '../services/googleSheets';
 import { TaxInvoiceModal } from '../components/TaxInvoiceModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { PartTimeAttendanceModal } from '../components/PartTimeAttendanceModal';
+import { BackdatedSaleModal } from '../components/BackdatedSaleModal';
 import { CloudSync } from '../services/cloudSync';
 
 export const ReportsPage: React.FC = () => {
@@ -62,6 +65,18 @@ export const ReportsPage: React.FC = () => {
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isPartTimeModalOpen, setIsPartTimeModalOpen] = useState(false);
 
+  // Backdated Sale Modal
+  const [isBackdatedModalOpen, setIsBackdatedModalOpen] = useState(false);
+
+  // Monthly Sales Report States
+  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7)); // e.g. "2026-11"
+  const [monthlySearchQuery, setMonthlySearchQuery] = useState('');
+
+  // Batch Demographic Tagging Modal
+  const [isBatchDemographicModalOpen, setIsBatchDemographicModalOpen] = useState(false);
+  const [batchTargetAge, setBatchTargetAge] = useState<AgeRangeType>('25_29');
+  const [isBatchUpdating, setIsBatchUpdating] = useState(false);
+
   // Date Range & Sales Channel Filters
   const [dateFilterMode, setDateFilterMode] = useState<'TODAY' | '7DAYS' | 'THIS_MONTH' | 'LAST_MONTH' | 'ALL' | 'CUSTOM'>('THIS_MONTH');
   const [startDate, setStartDate] = useState('');
@@ -69,7 +84,7 @@ export const ReportsPage: React.FC = () => {
   const [selectedChannelFilter, setSelectedChannelFilter] = useState<string>('ALL');
   
   // Active Report Sub-Tab
-  const [reportTab, setReportTab] = useState<'OVERVIEW' | 'SHIFTS' | 'DAILY' | 'ACCOUNTING' | 'ORDERS' | 'CONSIGNMENT' | 'DEMOGRAPHICS' | 'AR'>('OVERVIEW');
+  const [reportTab, setReportTab] = useState<'OVERVIEW' | 'MONTHLY' | 'SHIFTS' | 'DAILY' | 'ACCOUNTING' | 'ORDERS' | 'CONSIGNMENT' | 'DEMOGRAPHICS' | 'AR'>('OVERVIEW');
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [syncMessage, setSyncMessage] = useState<string | null>(null);
 
@@ -197,6 +212,64 @@ export const ReportsPage: React.FC = () => {
       if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
     });
     dailyMap.set(dayKey, existing);
+  });
+
+  // Monthly Sales Report Analytics
+  const monthlyOrders = orders.filter(o => o.status === 'COMPLETED' && o.timestamp.startsWith(selectedMonth));
+  const monthlyRevenue = monthlyOrders.reduce((sum, o) => sum + o.netTotal, 0);
+  let monthlyCogs = 0;
+  monthlyOrders.forEach(o => {
+    o.items.forEach(it => {
+      monthlyCogs += (it.costPrice || 0) * it.qty;
+    });
+  });
+  const monthlyGrossProfit = monthlyRevenue - monthlyCogs;
+  const monthlyMarginPercent = monthlyRevenue > 0 ? (monthlyGrossProfit / monthlyRevenue) * 100 : 0;
+  const monthlyBills = monthlyOrders.length;
+  const monthlyAvgBasket = monthlyBills > 0 ? monthlyRevenue / monthlyBills : 0;
+  const monthlyCash = monthlyOrders.reduce((sum, o) => sum + (o.payments.find(p => p.method === 'CASH')?.amount || 0), 0);
+  const monthlyPromptPay = monthlyOrders.reduce((sum, o) => sum + (o.payments.find(p => p.method === 'PROMPTPAY')?.amount || 0), 0);
+
+  // Monthly Daily Breakdown Map
+  const monthlyDailyMap = new Map<string, { date: string; revenue: number; cogs: number; profit: number; bills: number; cash: number; promptpay: number }>();
+  monthlyOrders.forEach(o => {
+    const dateStr = o.timestamp.slice(0, 10);
+    const existing = monthlyDailyMap.get(dateStr) || { date: dateStr, revenue: 0, cogs: 0, profit: 0, bills: 0, cash: 0, promptpay: 0 };
+    existing.revenue += o.netTotal;
+    existing.bills += 1;
+    o.items.forEach(it => {
+      existing.cogs += (it.costPrice || 0) * it.qty;
+    });
+    existing.profit = existing.revenue - existing.cogs;
+    o.payments.forEach(p => {
+      if (p.method === 'CASH') existing.cash += p.amount;
+      if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
+    });
+    monthlyDailyMap.set(dateStr, existing);
+  });
+  const monthlyDailyList = Array.from(monthlyDailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
+
+  // Monthly Best Selling Products
+  const monthlyProductMap = new Map<string, { name: string; qty: number; revenue: number }>();
+  monthlyOrders.forEach(o => {
+    o.items.forEach(it => {
+      const exist = monthlyProductMap.get(it.productName) || { name: it.productName, qty: 0, revenue: 0 };
+      exist.qty += it.qty;
+      exist.revenue += it.lineTotal;
+      monthlyProductMap.set(it.productName, exist);
+    });
+  });
+  const monthlyTopProducts = Array.from(monthlyProductMap.values()).sort((a, b) => b.qty - a.qty).slice(0, 10);
+
+  // Filtered monthly itemized orders for search
+  const filteredMonthlyOrders = monthlyOrders.filter(o => {
+    if (!monthlySearchQuery.trim()) return true;
+    const q = monthlySearchQuery.toLowerCase();
+    const matchNo = (o.localOrderId || o.id).toLowerCase().includes(q);
+    const matchCashier = (o.cashierName || '').toLowerCase().includes(q);
+    const matchCust = (o.customerName || '').toLowerCase().includes(q);
+    const matchItem = o.items.some(it => it.productName.toLowerCase().includes(q));
+    return matchNo || matchCashier || matchCust || matchItem;
   });
 
   // Accounts Receivable (AR / ทะเบียนลูกหนี้การค้าและเงินค้างชำระงานสั่งตัด)
@@ -1217,6 +1290,278 @@ export const ReportsPage: React.FC = () => {
     setIsReceiptModalOpen(true);
   };
 
+  // Export Monthly Detailed CSV / Excel
+  const handleExportMonthlyCsv = () => {
+    const monthTh = new Date(`${selectedMonth}-01`).toLocaleDateString('th-TH', { year: 'numeric', month: 'long' });
+    const headers = [
+      'ลำดับ',
+      'วันที่ขาย',
+      'เวลา',
+      'เลขที่บิล',
+      'ช่องทางขาย',
+      'พนักงาน/แคชเชียร์',
+      'ลูกค้า',
+      'เพศ',
+      'ช่วงอายุ',
+      'รายการสินค้า',
+      'คุณลักษณะ/ไซส์',
+      'จำนวน',
+      'ราคาต่อชิ้น',
+      'ยอดรวมรายการ',
+      'ต้นทุนรวม',
+      'กำไรขั้นต้น',
+      'วิธีชำระเงิน'
+    ];
+
+    let rowIdx = 1;
+    const rows: string[] = [];
+
+    monthlyOrders.forEach(o => {
+      const d = new Date(o.timestamp);
+      const dateStr = d.toLocaleDateString('th-TH');
+      const timeStr = d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' });
+      const payMethods = o.payments.map(p => p.method === 'CASH' ? 'เงินสด' : 'PromptPay').join('+') || 'เงินสด';
+      const channelLabel = SALES_CHANNEL_CONFIG[o.salesChannel || 'STORE_FRONT']?.label || 'หน้าร้าน';
+      const genderLabel = GENDER_CONFIG[o.customerGender || 'UNSPECIFIED']?.label || 'ไม่ระบุ';
+      const ageLabel = AGE_RANGE_CONFIG[o.customerAgeRange || 'UNSPECIFIED']?.label || 'ไม่ระบุ';
+
+      o.items.forEach(it => {
+        const itemCost = (it.costPrice || 0) * it.qty;
+        const itemProfit = it.lineTotal - itemCost;
+        const attrStr = Object.entries(it.attributes || {}).map(([k, v]) => `${k}:${v}`).join(' ');
+
+        rows.push([
+          rowIdx++,
+          `"${dateStr}"`,
+          `"${timeStr}"`,
+          `"${o.localOrderId || o.id}"`,
+          `"${channelLabel}"`,
+          `"${o.cashierName || 'แคชเชียร์'}"`,
+          `"${o.customerName || 'ลูกค้าทั่วไป'}"`,
+          `"${genderLabel}"`,
+          `"${ageLabel}"`,
+          `"${(it.productName || '').replace(/"/g, '""')}"`,
+          `"${attrStr.replace(/"/g, '""')}"`,
+          it.qty,
+          it.unitPrice.toFixed(2),
+          it.lineTotal.toFixed(2),
+          itemCost.toFixed(2),
+          itemProfit.toFixed(2),
+          `"${payMethods}"`
+        ].join(','));
+      });
+    });
+
+    const summaryRow = [
+      '"รวมทั้งสิ้น"',
+      `"ประจำเดือน ${monthTh}"`,
+      '',
+      `"${monthlyOrders.length} บิล"`,
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      '',
+      monthlyOrders.reduce((s, o) => s + o.items.reduce((is, it) => is + it.qty, 0), 0),
+      '',
+      monthlyRevenue.toFixed(2),
+      monthlyCogs.toFixed(2),
+      monthlyGrossProfit.toFixed(2),
+      `"เงินสด: ฿${monthlyCash.toLocaleString()} | โอน: ฿${monthlyPromptPay.toLocaleString()}"`
+    ].join(',');
+
+    const csv = [
+      `"รายงานสรุปยอดขายและบัญชีรายเดือน (Monthly Financial Statement) - ${settings?.storeName || 'KORAT CAT x เรือนโคราชเฉลิมวัฒนา'}"`,
+      `"ประจำเดือน: ${monthTh} (${selectedMonth})"`,
+      `"ยอดขายรวมสุทธิ: ฿${monthlyRevenue.toLocaleString()} | กำไรขั้นต้น: ฿${monthlyGrossProfit.toLocaleString()} (${monthlyMarginPercent.toFixed(1)}%) | จำนวนบิล: ${monthlyBills} บิล"`,
+      '',
+      headers.join(','),
+      ...rows,
+      summaryRow
+    ].join('\r\n');
+
+    GoogleSheetsBridge.downloadCsv(csv, `รายงานยอดขายรายเดือน_${selectedMonth}_${new Date().toISOString().slice(0, 10)}.csv`);
+  };
+
+  // Print Official A4 Monthly Financial Statement
+  const handlePrintMonthlyStatementA4 = () => {
+    const printWin = window.open('', '_blank');
+    if (!printWin) {
+      alert('กรุณาอนุญาตป็อปอัป (Pop-up) เพื่อพิมพ์เอกสารสรุปยอดขายรายเดือน');
+      return;
+    }
+
+    const monthTh = new Date(`${selectedMonth}-01`).toLocaleDateString('th-TH', { year: 'numeric', month: 'long' });
+    const printDateTh = new Date().toLocaleDateString('th-TH');
+    const printTimeTh = new Date().toLocaleTimeString('th-TH');
+
+    const dailyRowsHtml = monthlyDailyList.map((d, idx) => `
+      <tr>
+        <td style="text-align: center; font-size: 11px;">${idx + 1}</td>
+        <td style="font-family: monospace; font-size: 11px;">${new Date(d.date).toLocaleDateString('th-TH')}</td>
+        <td style="text-align: center; font-family: monospace; font-size: 11px;">${d.bills}</td>
+        <td style="text-align: right; font-family: monospace; font-size: 11px;">฿${d.revenue.toLocaleString()}</td>
+        <td style="text-align: right; font-family: monospace; font-size: 11px; color: #475569;">฿${d.cogs.toLocaleString()}</td>
+        <td style="text-align: right; font-family: monospace; font-size: 11px; font-weight: bold; color: #166534;">฿${d.profit.toLocaleString()}</td>
+        <td style="text-align: right; font-family: monospace; font-size: 11px; color: #15803d;">฿${d.cash.toLocaleString()}</td>
+        <td style="text-align: right; font-family: monospace; font-size: 11px; color: #0284c7;">฿${d.promptpay.toLocaleString()}</td>
+      </tr>
+    `).join('');
+
+    const topProductsHtml = monthlyTopProducts.slice(0, 5).map((p, idx) => `
+      <tr>
+        <td style="text-align: center; font-size: 10.5px;">#${idx + 1}</td>
+        <td style="font-weight: bold; font-size: 11px;">${p.name}</td>
+        <td style="text-align: center; font-family: monospace; font-size: 11px;">${p.qty} ชิ้น</td>
+        <td style="text-align: right; font-family: monospace; font-size: 11px; font-weight: bold;">฿${p.revenue.toLocaleString()}</td>
+      </tr>
+    `).join('');
+
+    printWin.document.write(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <title>งบสรุปยอดขายและผลประกอบการรายเดือน - ${monthTh}</title>
+          <style>
+            @page { size: A4 portrait; margin: 10mm 12mm; }
+            * { box-sizing: border-box; }
+            body { font-family: 'Sarabun', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; font-size: 11px; color: #0f172a; margin: 0; padding: 0; line-height: 1.4; }
+            .header-table { width: 100%; border-bottom: 2px solid #b45309; padding-bottom: 8px; margin-bottom: 12px; }
+            .brand-title { font-size: 16px; font-weight: 800; color: #78350f; text-transform: uppercase; }
+            .doc-title { font-size: 14px; font-weight: 800; color: #0f172a; text-align: right; }
+            .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+            .kpi-card { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; text-align: center; }
+            .kpi-label { font-size: 9.5px; color: #64748b; font-weight: bold; }
+            .kpi-val { font-size: 15px; font-weight: 900; font-family: monospace; margin-top: 2px; }
+            table.sheet { width: 100%; border-collapse: collapse; margin-bottom: 12px; }
+            table.sheet th, table.sheet td { border: 1px solid #cbd5e1; padding: 5px 6px; }
+            table.sheet th { background: #f1f5f9; font-weight: 700; font-size: 10px; color: #334155; text-align: center; }
+            .sig-table { width: 100%; margin-top: 25px; border-collapse: collapse; page-break-inside: avoid; }
+            .sig-table td { width: 50%; text-align: center; vertical-align: bottom; font-size: 10.5px; padding: 0 40px; }
+            .sig-line { border-bottom: 1px solid #64748b; width: 75%; margin: 35px auto 4px auto; }
+          </style>
+        </head>
+        <body>
+          <table class="header-table">
+            <tr>
+              <td>
+                <div class="brand-title">${settings?.storeName || 'KORAT CAT x เรือนโคราชเฉลิมวัฒนา'}</div>
+                <div style="font-size: 10px; color: #64748b;">งบรายงานสรุปผลประกอบการและการเงินรายเดือน (Monthly Financial Statement)</div>
+              </td>
+              <td style="text-align: right;">
+                <div class="doc-title">สรุปยอดขายประจำเดือน: ${monthTh}</div>
+                <div style="font-size: 10px; color: #64748b;">พิมพ์เมื่อ: ${printDateTh} ${printTimeTh}</div>
+              </td>
+            </tr>
+          </table>
+
+          <div class="kpi-grid">
+            <div class="kpi-card">
+              <div class="kpi-label">ยอดขายรวมสุทธิ (Revenue)</div>
+              <div class="kpi-val" style="color: #047857;">฿${monthlyRevenue.toLocaleString()}</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">กำไรขั้นต้น (Gross Profit)</div>
+              <div class="kpi-val" style="color: #b45309;">฿${monthlyGrossProfit.toLocaleString()} (${monthlyMarginPercent.toFixed(1)}%)</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">จำนวนบิลสำเร็จ</div>
+              <div class="kpi-val" style="color: #0f172a;">${monthlyBills} บิล</div>
+            </div>
+            <div class="kpi-card">
+              <div class="kpi-label">เงินสด vs พร้อมเพย์</div>
+              <div class="kpi-val" style="font-size: 11px; margin-top: 5px;">
+                💵 ฿${monthlyCash.toLocaleString()}<br>📱 ฿${monthlyPromptPay.toLocaleString()}
+              </div>
+            </div>
+          </div>
+
+          <div style="font-weight: bold; font-size: 11px; margin-bottom: 4px; color: #0f172a;">1. รายงานสรุปยอดขายแยกรายวัน (Daily Breakdown)</div>
+          <table class="sheet">
+            <thead>
+              <tr>
+                <th style="width: 30px;">#</th>
+                <th style="width: 85px;">วันที่</th>
+                <th style="width: 50px;">จำนวนบิล</th>
+                <th>ยอดขายรวม</th>
+                <th>ต้นทุนสินค้า</th>
+                <th>กำไรขั้นต้น</th>
+                <th>เงินสด</th>
+                <th>พร้อมเพย์</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${dailyRowsHtml}
+              <tr style="background: #f8fafc; font-weight: bold;">
+                <td colspan="2" style="text-align: right;">รวมทั้งสิ้น (${monthTh}):</td>
+                <td style="text-align: center; font-family: monospace;">${monthlyBills}</td>
+                <td style="text-align: right; font-family: monospace; color: #047857;">฿${monthlyRevenue.toLocaleString()}</td>
+                <td style="text-align: right; font-family: monospace; color: #475569;">฿${monthlyCogs.toLocaleString()}</td>
+                <td style="text-align: right; font-family: monospace; color: #b45309;">฿${monthlyGrossProfit.toLocaleString()}</td>
+                <td style="text-align: right; font-family: monospace; color: #15803d;">฿${monthlyCash.toLocaleString()}</td>
+                <td style="text-align: right; font-family: monospace; color: #0284c7;">฿${monthlyPromptPay.toLocaleString()}</td>
+              </tr>
+            </tbody>
+          </table>
+
+          <div style="font-weight: bold; font-size: 11px; margin-top: 10px; margin-bottom: 4px; color: #0f172a;">2. สินค้าขายดีประจำเดือน (Top 5 Best Sellers)</div>
+          <table class="sheet">
+            <thead>
+              <tr>
+                <th style="width: 35px;">อันดับ</th>
+                <th>ชื่อสินค้า</th>
+                <th style="width: 100px;">จำนวนที่ขายได้</th>
+                <th style="width: 120px;">ยอดขายรวม (บาท)</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${topProductsHtml || '<tr><td colspan="4" style="text-align:center;">ไม่พบข้อมูลสินค้า</td></tr>'}
+            </tbody>
+          </table>
+
+          <table class="sig-table">
+            <tr>
+              <td>
+                <div class="sig-line"></div>
+                <div style="font-weight: bold;">(____________________________________)</div>
+                <div style="color: #64748b; margin-top: 2px;">ผู้จัดทำรายงาน / ผู้จัดการร้าน</div>
+              </td>
+              <td>
+                <div class="sig-line"></div>
+                <div style="font-weight: bold;">(____________________________________)</div>
+                <div style="color: #64748b; margin-top: 2px;">ผู้ตรวจสอบบัญชี / เจ้าของกิจการ</div>
+              </td>
+            </tr>
+          </table>
+        </body>
+      </html>
+    `);
+    printWin.document.close();
+    printWin.focus();
+    setTimeout(() => printWin.print(), 350);
+  };
+
+  // Batch Demographic Tagging Handler
+  const handleBatchTagDemographics = async (targetAge: AgeRangeType, onlyUntagged: boolean = true) => {
+    setIsBatchUpdating(true);
+    try {
+      const targetOrders = orders.filter(o => o.status === 'COMPLETED' && (!onlyUntagged || !o.customerAgeRange || o.customerAgeRange === 'UNSPECIFIED'));
+      for (const o of targetOrders) {
+        await db.orders.update(o.id, { customerAgeRange: targetAge });
+      }
+      loadData();
+      alert(`✅ จัดกลุ่มช่วงอายุ (${AGE_RANGE_CONFIG[targetAge].label}) ให้จำนวน ${targetOrders.length} บิลเรียบร้อยแล้ว!`);
+      setIsBatchDemographicModalOpen(false);
+    } catch (err: any) {
+      alert(`เกิดข้อผิดพลาดในการจัดกลุ่ม: ${err.message}`);
+    } finally {
+      setIsBatchUpdating(false);
+    }
+  };
+
   return (
     <div className="p-4 sm:p-6 max-w-7xl mx-auto space-y-6 pb-16">
       {/* Top Header & Export */}
@@ -1238,6 +1583,16 @@ export const ReportsPage: React.FC = () => {
 
         {/* Excel / CSV Export & Cloud Sync Action Group */}
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setIsBackdatedModalOpen(true)}
+            className="px-3.5 py-2 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 active:scale-95 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
+            title="บันทึกยอดขายย้อนหลังสำหรับแอดมิน (ตั้งแต่วันที่ 11/11/2026 เป็นต้นมา)"
+          >
+            <CalendarDays className="w-3.5 h-3.5" />
+            <span>+ บันทึกขายย้อนหลัง</span>
+          </button>
+
           <button
             type="button"
             onClick={handleSyncFromCloud}
@@ -1583,6 +1938,21 @@ export const ReportsPage: React.FC = () => {
             📊 สรุปภาพรวม
           </button>
           <button
+            onClick={() => setReportTab('MONTHLY')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 active:scale-95 duration-150 ${
+              reportTab === 'MONTHLY' 
+                ? 'bg-amber-600 text-white shadow-xs font-black' 
+                : 'text-amber-900 hover:bg-amber-100/60 font-bold bg-amber-50/50'
+            }`}
+          >
+            <span>🗓️ สรุปรายเดือน</span>
+            <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
+              reportTab === 'MONTHLY' ? 'bg-white text-amber-900 font-black' : 'bg-amber-200 text-amber-900 font-bold'
+            }`}>
+              ฿{monthlyRevenue.toLocaleString()}
+            </span>
+          </button>
+          <button
             onClick={() => setReportTab('SHIFTS')}
             className={`px-4 py-2 rounded-xl text-xs font-bold transition active:scale-95 duration-150 ${
               reportTab === 'SHIFTS' ? 'bg-white shadow-xs text-slate-900' : 'text-slate-600 hover:bg-slate-200/60'
@@ -1735,6 +2105,294 @@ export const ReportsPage: React.FC = () => {
                     );
                   })}
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MONTHLY REPORT CONTENT */}
+        {reportTab === 'MONTHLY' && (
+          <div className="p-6 space-y-6">
+            {/* Header & Month Selector */}
+            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-slate-50 p-4 rounded-2xl border border-slate-200">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="p-2 bg-amber-100 text-amber-900 rounded-xl">
+                    <CalendarDays className="w-5 h-5 text-amber-700" />
+                  </span>
+                  <div>
+                    <h3 className="font-black text-base text-slate-900">
+                      สรุปยอดขายและผลประกอบการรายเดือน (Monthly Financial Dashboard)
+                    </h3>
+                    <p className="text-xs text-slate-500">
+                      แจกแจงรายรับ รายจ่าย ต้นทุนสินค้า กำไรขั้นต้น และสินค้าขายดีประจำเดือน
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-300 shadow-2xs">
+                  <span className="text-xs font-bold text-slate-600">เลือกเดือน:</span>
+                  <input
+                    type="month"
+                    value={selectedMonth}
+                    onChange={e => setSelectedMonth(e.target.value)}
+                    className="text-xs font-mono font-bold text-slate-800 bg-transparent border-none outline-none focus:ring-0 cursor-pointer"
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportMonthlyCsv}
+                  className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 active:scale-95 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
+                  title="ดาวน์โหลดสมุดรายวันขายและสรุปรายเดือนเป็นไฟล์ CSV / Excel"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span>ดาวน์โหลด Excel</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handlePrintMonthlyStatementA4}
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 active:scale-95 text-amber-300 font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
+                  title="พิมพ์งบสรุปยอดขายรายเดือนขนาด A4 ทางการ"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span>พิมพ์งบเดือน (A4)</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Monthly KPI Cards */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+              <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-slate-500 mb-1 text-xs font-semibold">
+                  <span>ยอดขายรวมสุทธิ</span>
+                  <DollarSign className="w-4 h-4 text-emerald-600" />
+                </div>
+                <div className="text-2xl font-black font-mono text-emerald-700">
+                  ฿{monthlyRevenue.toLocaleString()}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-1">
+                  จาก {monthlyBills} บิลสำเร็จ
+                </div>
+              </div>
+
+              <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-slate-500 mb-1 text-xs font-semibold">
+                  <span>กำไรขั้นต้น (Gross Profit)</span>
+                  <TrendingUp className="w-4 h-4 text-amber-600" />
+                </div>
+                <div className="text-2xl font-black font-mono text-slate-900">
+                  ฿{monthlyGrossProfit.toLocaleString()}
+                </div>
+                <div className="text-[11px] text-amber-700 font-bold mt-1">
+                  Margin: {monthlyMarginPercent.toFixed(1)}% (ต้นทุน ฿{monthlyCogs.toLocaleString()})
+                </div>
+              </div>
+
+              <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-slate-500 mb-1 text-xs font-semibold">
+                  <span>เฉลี่ยต่อบิล (Basket Size)</span>
+                  <Receipt className="w-4 h-4 text-sky-600" />
+                </div>
+                <div className="text-2xl font-black font-mono text-slate-900">
+                  ฿{monthlyAvgBasket.toFixed(0)}
+                </div>
+                <div className="text-[11px] text-slate-400 mt-1">
+                  เฉลี่ยยอดซื้อต่อใบเสร็จ
+                </div>
+              </div>
+
+              <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-xs">
+                <div className="flex items-center justify-between text-slate-500 mb-1 text-xs font-semibold">
+                  <span>ช่องทางชำระเงิน</span>
+                  <CreditCard className="w-4 h-4 text-purple-600" />
+                </div>
+                <div className="space-y-1 text-xs font-mono font-bold mt-1">
+                  <div className="flex justify-between text-emerald-700">
+                    <span>💵 เงินสด:</span>
+                    <span>฿{monthlyCash.toLocaleString()}</span>
+                  </div>
+                  <div className="flex justify-between text-sky-700">
+                    <span>📱 PromptPay:</span>
+                    <span>฿{monthlyPromptPay.toLocaleString()}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Daily Breakdown Table & Top Best Sellers */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+              {/* Daily Table (col-span-2) */}
+              <div className="lg:col-span-2 bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <h4 className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4 text-amber-600" />
+                    <span>สรุปยอดขายแยกรายวันประจำเดือน ({monthlyDailyList.length} วันที่มีการขาย)</span>
+                  </h4>
+                </div>
+                <div className="overflow-x-auto max-h-96">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-slate-100 text-slate-600 font-bold uppercase sticky top-0">
+                      <tr>
+                        <th className="p-3">วันที่</th>
+                        <th className="p-3 text-center">จำนวนบิล</th>
+                        <th className="p-3 text-right">ยอดขายรวม</th>
+                        <th className="p-3 text-right">กำไรขั้นต้น</th>
+                        <th className="p-3 text-right">เงินสด</th>
+                        <th className="p-3 text-right">พร้อมเพย์</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {monthlyDailyList.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="p-6 text-center text-slate-400 italic">
+                            ไม่มีรายการขายในเดือน {selectedMonth}
+                          </td>
+                        </tr>
+                      ) : (
+                        monthlyDailyList.map(d => (
+                          <tr key={d.date} className="hover:bg-slate-50 transition">
+                            <td className="p-3 font-mono font-bold text-slate-800">
+                              {new Date(d.date).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })}
+                            </td>
+                            <td className="p-3 text-center font-mono text-slate-600">
+                              {d.bills}
+                            </td>
+                            <td className="p-3 text-right font-mono font-bold text-slate-900">
+                              ฿{d.revenue.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-mono font-bold text-emerald-700">
+                              ฿{d.profit.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-mono text-emerald-600">
+                              ฿{d.cash.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-mono text-sky-600">
+                              ฿{d.promptpay.toLocaleString()}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Top Best Sellers of Month (col-span-1) */}
+              <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+                <div className="p-4 bg-slate-50 border-b border-slate-200">
+                  <h4 className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
+                    <Award className="w-4 h-4 text-amber-600" />
+                    <span>Top 10 สินค้าขายดีประจำเดือน</span>
+                  </h4>
+                </div>
+                <div className="p-4 space-y-2.5 max-h-96 overflow-y-auto">
+                  {monthlyTopProducts.length === 0 ? (
+                    <div className="text-center py-6 text-xs text-slate-400 italic">
+                      ยังไม่มีข้อมูลสินค้าในเดือนนี้
+                    </div>
+                  ) : (
+                    monthlyTopProducts.map((p, idx) => (
+                      <div key={idx} className="flex items-center justify-between p-2.5 bg-slate-50 rounded-xl border border-slate-100 text-xs">
+                        <div className="flex items-center gap-2">
+                          <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black ${
+                            idx === 0 ? 'bg-amber-500 text-slate-950' : idx === 1 ? 'bg-slate-300 text-slate-800' : idx === 2 ? 'bg-amber-800 text-white' : 'bg-slate-200 text-slate-600'
+                          }`}>
+                            {idx + 1}
+                          </span>
+                          <span className="font-bold text-slate-800 truncate max-w-[140px]">{p.name}</span>
+                        </div>
+                        <div className="text-right">
+                          <div className="font-mono font-bold text-slate-900">฿{p.revenue.toLocaleString()}</div>
+                          <div className="text-[10px] text-slate-400 font-mono font-medium">({p.qty} ชิ้น)</div>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Itemized Order Log Table with Search */}
+            <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
+              <div className="p-4 bg-slate-50 border-b border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                <h4 className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
+                  <FileText className="w-4 h-4 text-amber-600" />
+                  <span>สมุดบัญชีรายวันและบิลประจำเดือน ({filteredMonthlyOrders.length} บิล)</span>
+                </h4>
+                <div className="w-full sm:w-64">
+                  <input
+                    type="text"
+                    value={monthlySearchQuery}
+                    onChange={e => setMonthlySearchQuery(e.target.value)}
+                    placeholder="🔍 ค้นหาเลขที่บิล, สินค้า, แคชเชียร์..."
+                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto max-h-96">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-100 text-slate-600 font-bold uppercase sticky top-0">
+                    <tr>
+                      <th className="p-3">วัน-เวลา</th>
+                      <th className="p-3">เลขที่บิล</th>
+                      <th className="p-3">ช่องทาง</th>
+                      <th className="p-3">แคชเชียร์</th>
+                      <th className="p-3">รายการสินค้า</th>
+                      <th className="p-3 text-right">ยอดสุทธิ</th>
+                      <th className="p-3 text-center">การชำระ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredMonthlyOrders.length === 0 ? (
+                      <tr>
+                        <td colSpan={7} className="p-6 text-center text-slate-400 italic">
+                          ไม่พบบิลที่ตรงกับคำค้นหา
+                        </td>
+                      </tr>
+                    ) : (
+                      filteredMonthlyOrders.map(o => (
+                        <tr key={o.id} className="hover:bg-slate-50 transition">
+                          <td className="p-3 font-mono text-slate-600 whitespace-nowrap">
+                            {new Date(o.timestamp).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })} {new Date(o.timestamp).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
+                          </td>
+                          <td className="p-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                            {o.localOrderId || o.id}
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px]">
+                              {SALES_CHANNEL_CONFIG[o.salesChannel || 'STORE_FRONT']?.label.split(' ')[0]}
+                            </span>
+                          </td>
+                          <td className="p-3 text-slate-700 whitespace-nowrap">
+                            {o.cashierName || '-'}
+                          </td>
+                          <td className="p-3 max-w-xs">
+                            <div className="truncate font-medium text-slate-800">
+                              {o.items.map(it => `${it.productName} (x${it.qty})`).join(', ')}
+                            </div>
+                          </td>
+                          <td className="p-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
+                            ฿{o.netTotal.toLocaleString()}
+                          </td>
+                          <td className="p-3 text-center whitespace-nowrap">
+                            {o.payments.map((p, idx) => (
+                              <span key={idx} className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold mr-1 ${
+                                p.method === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800'
+                              }`}>
+                                {p.method === 'CASH' ? 'เงินสด' : 'PromptPay'}
+                              </span>
+                            ))}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -2372,14 +3030,26 @@ export const ReportsPage: React.FC = () => {
                 </p>
               </div>
 
-              <button
-                type="button"
-                onClick={handleExportDemographicsCsv}
-                className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>ดาวน์โหลด Excel/CSV</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsBatchDemographicModalOpen(true)}
+                  className="px-3.5 py-1.5 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 active:scale-95 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition"
+                  title="จัดกลุ่มช่วงอายุให้บิลขายย้อนหลังทั้งหมดที่ยังไม่ได้ระบุอายุ เพื่อให้กราฟและรายงานวิเคราะห์แสดงผลครบถ้วน"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  <span>🏷️ จัดกลุ่มอายุบิลย้อนหลัง</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleExportDemographicsCsv}
+                  className="px-3 py-1.5 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>ดาวน์โหลด Excel/CSV</span>
+                </button>
+              </div>
             </div>
 
             {/* ORIGIN & TOURIST DEMOGRAPHICS */}
@@ -2682,13 +3352,18 @@ export const ReportsPage: React.FC = () => {
                     .map(k => ({ key: k, stat: ageStats[k] }))
                     .sort((x, y) => y.stat.revenue - x.stat.revenue);
                   const top = sorted[0];
+                  const unspecCount = ageStats['UNSPECIFIED']?.count || 0;
                   return (
                     <div className="mt-2">
                       <div className="text-lg font-black text-amber-950 font-mono">
-                        {top && top.stat.revenue > 0 ? AGE_RANGE_CONFIG[top.key].label : 'กำลังรวบรวมข้อมูล'}
+                        {top && top.stat.revenue > 0 
+                          ? AGE_RANGE_CONFIG[top.key].label 
+                          : (unspecCount > 0 ? `ยังไม่ระบุอายุ (${unspecCount} บิล)` : 'กำลังรวบรวมข้อมูล')}
                       </div>
                       <div className="text-xs text-amber-800 font-medium mt-0.5">
-                        {top && top.stat.revenue > 0 ? `ยอดรวม ฿${top.stat.revenue.toLocaleString()} (${top.stat.count} บิล)` : 'บันทึกข้อมูลตอนคิดเงินเพื่อดูสถิติ'}
+                        {top && top.stat.revenue > 0 
+                          ? `ยอดรวม ฿${top.stat.revenue.toLocaleString()} (${top.stat.count} บิล)` 
+                          : (unspecCount > 0 ? 'กดปุ่ม "🏷️ จัดกลุ่มอายุบิลย้อนหลัง" เพื่อคำนวณกราฟ' : 'บันทึกข้อมูลตอนคิดเงินเพื่อดูสถิติ')}
                       </div>
                     </div>
                   );
@@ -2705,13 +3380,18 @@ export const ReportsPage: React.FC = () => {
                     .map(k => ({ key: k, avg: ageStats[k].count > 0 ? ageStats[k].revenue / ageStats[k].count : 0 }))
                     .sort((x, y) => y.avg - x.avg);
                   const top = sorted[0];
+                  const unspecCount = ageStats['UNSPECIFIED']?.count || 0;
                   return (
                     <div className="mt-2">
                       <div className="text-lg font-black text-purple-950 font-mono">
-                        {top && top.avg > 0 ? AGE_RANGE_CONFIG[top.key].label : 'กำลังรวบรวมข้อมูล'}
+                        {top && top.avg > 0 
+                          ? AGE_RANGE_CONFIG[top.key].label 
+                          : (unspecCount > 0 ? `ยังไม่ระบุอายุ (${unspecCount} บิล)` : 'กำลังรวบรวมข้อมูล')}
                       </div>
                       <div className="text-xs text-purple-800 font-medium mt-0.5">
-                        {top && top.avg > 0 ? `เฉลี่ยบิลละ ฿${top.avg.toFixed(0)}` : 'บันทึกข้อมูลตอนคิดเงินเพื่อดูสถิติ'}
+                        {top && top.avg > 0 
+                          ? `เฉลี่ยบิลละ ฿${top.avg.toFixed(0)}` 
+                          : (unspecCount > 0 ? 'กดปุ่ม "🏷️ จัดกลุ่มอายุบิลย้อนหลัง" เพื่อคำนวณกราฟ' : 'บันทึกข้อมูลตอนคิดเงินเพื่อดูสถิติ')}
                       </div>
                     </div>
                   );
@@ -3164,6 +3844,105 @@ export const ReportsPage: React.FC = () => {
         isOpen={isPartTimeModalOpen}
         onClose={() => setIsPartTimeModalOpen(false)}
       />
+
+      {/* Backdated Sale Modal (สำหรับลงข้อมูลการขายย้อนหลัง สิทธิ์แอดมิน) */}
+      <BackdatedSaleModal
+        isOpen={isBackdatedModalOpen}
+        onClose={() => setIsBackdatedModalOpen(false)}
+        currentUser={null}
+        onSaleSaved={() => loadData()}
+      />
+
+      {/* Batch Demographic Tagging Modal */}
+      {isBatchDemographicModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4 border border-slate-200">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <span className="p-2 bg-amber-100 text-amber-800 rounded-xl">
+                  <Users className="w-5 h-5 text-amber-700" />
+                </span>
+                <div>
+                  <h3 className="font-black text-sm text-slate-900">
+                    จัดกลุ่มช่วงอายุให้บิลขายย้อนหลัง (Batch Tag Age Demographics)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    แก้ไขข้อมูลบิลที่ยังไม่ได้ระบุอายุ เพื่อให้กราฟและสถิติประชากรคำนวณได้ทันที
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsBatchDemographicModalOpen(false)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 transition"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div className="p-3 bg-amber-50 rounded-2xl border border-amber-200 text-amber-900 text-[11.5px] leading-relaxed">
+                💡 <b>สถานะปัจจุบัน:</b> พบบิลสำเร็จทั้งหมด <b>{orders.filter(o => o.status === 'COMPLETED').length} บิล</b><br />
+                • บิลที่ยังไม่ระบุช่วงอายุ (Unspecified): <b>{orders.filter(o => o.status === 'COMPLETED' && (!o.customerAgeRange || o.customerAgeRange === 'UNSPECIFIED')).length} บิล</b><br />
+                • บิลที่ระบุช่วงอายุแล้ว: <b>{orders.filter(o => o.status === 'COMPLETED' && o.customerAgeRange && o.customerAgeRange !== 'UNSPECIFIED').length} บิล</b>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1.5">
+                  เลือกช่วงอายุที่ต้องการกำหนดให้บิล:
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(['18_24', '25_29', '30_34', '35_39', '40_44', '45_49', '50_54', '55_59', '60_PLUS'] as const).map(a => {
+                    const cfg = AGE_RANGE_CONFIG[a];
+                    const isSel = batchTargetAge === a;
+                    return (
+                      <button
+                        key={a}
+                        type="button"
+                        onClick={() => setBatchTargetAge(a)}
+                        className={`p-2 rounded-xl border text-center transition font-bold text-xs ${
+                          isSel
+                            ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                        }`}
+                      >
+                        {cfg.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="pt-2 flex flex-col gap-2">
+                <button
+                  type="button"
+                  disabled={isBatchUpdating}
+                  onClick={() => handleBatchTagDemographics(batchTargetAge, true)}
+                  className="w-full py-2.5 bg-amber-600 hover:bg-amber-700 active:scale-95 text-white rounded-xl text-xs font-black shadow-md transition flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <CheckSquare className="w-4 h-4" />
+                  <span>
+                    {isBatchUpdating ? 'กำลังอัปเดตข้อมูล...' : `อัปเดตเฉพาะบิลที่ยังไม่ระบุอายุ (${orders.filter(o => o.status === 'COMPLETED' && (!o.customerAgeRange || o.customerAgeRange === 'UNSPECIFIED')).length} บิล)`}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isBatchUpdating}
+                  onClick={() => {
+                    if (confirm(`คุณต้องการกำหนดช่วงอายุเป็น "${AGE_RANGE_CONFIG[batchTargetAge].label}" ให้กับทุกบิลในระบบใช่หรือไม่?`)) {
+                      handleBatchTagDemographics(batchTargetAge, false);
+                    }
+                  }}
+                  className="w-full py-2 bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 disabled:opacity-50"
+                >
+                  <span>กำหนดให้บิลทั้งหมดในระบบ ({orders.filter(o => o.status === 'COMPLETED').length} บิล)</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

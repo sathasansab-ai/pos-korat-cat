@@ -20,6 +20,33 @@ export const SUPABASE_CONFIG = {
 };
 
 class CloudSyncService {
+  private isQuotaBlocked = false;
+  private lastQuotaCheckTime = 0;
+
+  public getIsQuotaBlocked(): boolean {
+    return this.isQuotaBlocked;
+  }
+
+  private checkQuotaStatus(): boolean {
+    if (this.isQuotaBlocked) {
+      // ตรวจสอบสถานะซ้ำทุก 5 นาที (300,000ms) เผื่อมีการอัปเกรดแพ็กเกจหรือรีเซ็ตรอบบิล
+      if (Date.now() - this.lastQuotaCheckTime > 300000) {
+        this.isQuotaBlocked = false;
+        return true;
+      }
+      return false; // ยังอยู่ในช่วงผ่อนการยิง Request เมื่อติด 402
+    }
+    return true;
+  }
+
+  private handleResponseError(status: number) {
+    if (status === 402) {
+      this.isQuotaBlocked = true;
+      this.lastQuotaCheckTime = Date.now();
+      console.warn('⚠️ Supabase Cloud Egress Exceeded (HTTP 402 Payment Required). ระบบ POS กำลังทำงานแบบ Offline-First 100% ภายในเครื่องอย่างปลอดภัย');
+    }
+  }
+
   private getHeaders() {
     return {
       'apikey': SUPABASE_CONFIG.anonKey,
@@ -1256,6 +1283,17 @@ class CloudSyncService {
       if (cloudSettings) {
         const local = await db.settings.get('current_store_settings');
 
+        // ผสานรายการ Tombstone ที่ถูกลบ (พนักงานพาร์ทไทม์, งานสั่งตัด, บิลขาย) จากทั้งในเครื่องและ Cloud
+        const allDeletedPtStaffIds = Array.from(new Set([
+          ...(local?.deletedPartTimeStaffIds || []),
+          ...(cloudSettings.deletedPartTimeStaffIds || [])
+        ]));
+        if (allDeletedPtStaffIds.length > 0) {
+          for (const delId of allDeletedPtStaffIds) {
+            await db.partTimeStaff.delete(delId);
+          }
+        }
+
         const isCheckinClient = 
           isClientReadOnly ||
           window.location.search.includes('checkin') || 
@@ -1266,8 +1304,14 @@ class CloudSyncService {
         // หากเครื่องนี้มีการแก้ไขที่ใหม่กว่า ให้ส่งค่าของเครื่องนี้ขึ้น Cloud แทนที่จะถูกเขียนทับ (ยกเว้นมือถือลงเวลาหรือ Client อ่านอย่างเดียว)
         if (!isCheckinClient && local && local.updatedAt && cloudSettings.updatedAt) {
           if (new Date(local.updatedAt) > new Date(cloudSettings.updatedAt)) {
-            this.pushStoreSettings(local).catch(() => {});
-            return local;
+            const mergedLocal: StoreSettings = {
+              ...local,
+              deletedPartTimeStaffIds: allDeletedPtStaffIds,
+              partTimeStaffList: (local.partTimeStaffList || []).filter(s => !allDeletedPtStaffIds.includes(s.id))
+            };
+            await db.settings.put(mergedLocal);
+            this.pushStoreSettings(mergedLocal).catch(() => {});
+            return mergedLocal;
           }
         }
 

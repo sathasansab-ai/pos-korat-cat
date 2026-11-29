@@ -32,7 +32,8 @@ import {
   RefreshCw,
   History,
   ShoppingBag,
-  Clock
+  Clock,
+  CalendarDays
 } from 'lucide-react';
 import { db } from '../db';
 import type { 
@@ -65,6 +66,7 @@ import { CustomOrderQueueModal } from '../components/CustomOrderQueueModal';
 import { ProductExchangeModal } from '../components/ProductExchangeModal';
 import { QuotationModal } from '../components/QuotationModal';
 import { PartTimeAttendanceModal } from '../components/PartTimeAttendanceModal';
+import { BackdatedSaleModal } from '../components/BackdatedSaleModal';
 import { SearchableSelect } from '../components/SearchableSelect';
 import { CloudSync } from '../services/cloudSync';
 import { BarcodeScannerHelper } from '../services/barcodeScannerHelper';
@@ -127,6 +129,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [isQuotationModalOpen, setIsQuotationModalOpen] = useState(false);
   const [isPartTimeModalOpen, setIsPartTimeModalOpen] = useState(false);
   const [activePartTimeCount, setActivePartTimeCount] = useState(0);
+  const [isBackdatedSaleOpen, setIsBackdatedSaleOpen] = useState(false);
 
   // Sales Channel State (Default: หน้าร้าน STORE_FRONT)
   const [salesChannel, setSalesChannel] = useState<SalesChannel>('STORE_FRONT');
@@ -1210,6 +1213,17 @@ export const PosPage: React.FC<PosPageProps> = ({
             >
               <FileText className="w-3.5 h-3.5 text-amber-600" />
               <span>ออกใบกำกับภาษีแยก</span>
+            </button>
+
+            {/* Backdated Sale Button for Admin */}
+            <button
+              type="button"
+              onClick={() => setIsBackdatedSaleOpen(true)}
+              className="px-3 py-1.5 bg-gradient-to-r from-amber-700 to-amber-800 hover:from-amber-800 hover:to-amber-900 active:scale-95 text-amber-200 border border-amber-600/50 rounded-xl font-bold flex items-center gap-1 shadow-2xs transition text-xs whitespace-nowrap"
+              title="บันทึกยอดขายย้อนหลัง (สำหรับแอดมิน/เจ้าของร้าน ตั้งแต่วันที่ 11/11 เป็นต้นมา)"
+            >
+              <CalendarDays className="w-3.5 h-3.5 text-amber-300" />
+              <span>บันทึกขายย้อนหลัง</span>
             </button>
 
             <button
@@ -2367,6 +2381,12 @@ export const PosPage: React.FC<PosPageProps> = ({
 
                 {/* Age Range 5-year Options */}
                 <div>
+                  <div className="flex items-center justify-between text-[11px] mb-1 font-bold text-slate-700">
+                    <span>ช่วงอายุลูกค้า (Age Range):</span>
+                    <span className="text-amber-800 font-mono text-[10px]">
+                      {customerAgeRange !== 'UNSPECIFIED' ? AGE_RANGE_CONFIG[customerAgeRange].label : '👤 ยังไม่ระบุ'}
+                    </span>
+                  </div>
                   <div className="grid grid-cols-5 gap-1 text-[10.5px] font-bold">
                     {(['UNDER_18', '18_24', '25_29', '30_34', '35_39', '40_44', '45_49', '50_54', '55_59', '60_PLUS'] as const).map(a => {
                       const cfg = AGE_RANGE_CONFIG[a];
@@ -2376,10 +2396,10 @@ export const PosPage: React.FC<PosPageProps> = ({
                           key={a}
                           type="button"
                           onClick={() => setCustomerAgeRange(a)}
-                          className={`py-1 px-0.5 rounded-lg border text-center transition ${
+                          className={`py-1.5 px-0.5 rounded-lg border text-center transition ${
                             isSelected
-                              ? 'bg-slate-900 text-amber-300 border-slate-900 shadow-xs'
-                              : 'bg-white hover:bg-slate-100 text-slate-600 border-slate-200'
+                              ? 'bg-amber-600 text-white border-amber-600 font-black shadow-xs ring-2 ring-amber-400/40'
+                              : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
                           }`}
                         >
                           {cfg.short}
@@ -3078,6 +3098,16 @@ export const PosPage: React.FC<PosPageProps> = ({
         currentUser={currentUser}
         activeShift={activeShift}
         onAttendanceChanged={loadQuickData}
+      />
+
+      {/* BACKDATED SALE MODAL */}
+      <BackdatedSaleModal
+        isOpen={isBackdatedSaleOpen}
+        onClose={() => setIsBackdatedSaleOpen(false)}
+        currentUser={currentUser}
+        onSaleSaved={() => {
+          loadQuickData();
+        }}
       />
 
       {/* Upgrade 3: Customer History & Favorite Sizes Modal */}

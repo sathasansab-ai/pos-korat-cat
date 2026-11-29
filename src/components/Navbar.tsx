@@ -87,8 +87,20 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   useEffect(() => {
     checkPendingTransfers();
-    const interval = setInterval(checkPendingTransfers, 5000);
-    return () => clearInterval(interval);
+    // ตรวจสอบใบโอนสินค้าทุก 60 วินาที หรือเมื่อผู้ใช้สลับแท็บกลับมา (ลดการกินแบนด์วิดท์ Cloud Egress 90%+)
+    const interval = setInterval(checkPendingTransfers, 60000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        checkPendingTransfers();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('focus', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('focus', handleVisibility);
+    };
   }, []);
 
   useEffect(() => {
