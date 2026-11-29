@@ -26,7 +26,8 @@ import {
   Globe,
   Compass,
   CalendarDays,
-  CheckSquare
+  CheckSquare,
+  CreditCard
 } from 'lucide-react';
 import { db } from '../db';
 import type { Order, Shift, StoreSettings, ConsignmentVendor, SalesChannel, GenderType, AgeRangeType, NationalityType, CustomMadeOrder } from '../types';
