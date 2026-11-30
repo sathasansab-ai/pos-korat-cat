@@ -1304,15 +1304,15 @@ export const PosPage: React.FC<PosPageProps> = ({
               )}
             </button>
 
-            {/* Part-Time Attendance & Wage Calculator Button */}
+            {/* Staff Attendance & Wage Calculator Button (Full-Time & Part-Time) */}
             <button
               type="button"
               onClick={() => setIsPartTimeModalOpen(true)}
               className="px-3 py-1.5 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 active:scale-95 text-white rounded-xl font-bold flex items-center gap-1.5 shadow-xs transition text-xs whitespace-nowrap"
-              title="ลงเวลาเข้า-ออกงานพนักงานพาร์ทไทม์ (QR Code) และสรุปยอดค่าจ้าง (฿40/ชม.)"
+              title="ลงเวลาเข้า-ออกงานพนักงาน (พนักงานประจำ 2 คน + พาร์ทไทม์ ฿40/ชม.) และคำนวณค่าจ้าง"
             >
               <Clock className="w-3.5 h-3.5 text-teal-200" />
-              <span>ลงเวลาพาร์ทไทม์</span>
+              <span>ลงเวลาพนักงาน</span>
               {activePartTimeCount > 0 && (
                 <span className="px-1.5 py-0.2 rounded-full bg-emerald-300 text-emerald-950 font-black text-[10px] animate-pulse">
                   {activePartTimeCount}

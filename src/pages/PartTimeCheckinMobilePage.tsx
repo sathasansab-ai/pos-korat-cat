@@ -263,13 +263,13 @@ export const PartTimeCheckinMobilePage: React.FC = () => {
       <div className="text-center space-y-2 pt-2 pb-4 border-b border-slate-800">
         <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-bold tracking-wider uppercase">
           <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-          <span>KORAT CAT BOUTIQUE • ระบบลงเวลาพาร์ทไทม์</span>
+          <span>KORAT CAT BOUTIQUE • ระบบลงเวลาทำงานพนักงาน</span>
         </div>
         <h1 className="text-xl sm:text-2xl font-black text-white tracking-wide">
           {settings?.storeName || 'เรือนโคราชเฉลิมวัฒนา'}
         </h1>
         <p className="text-xs text-slate-400">
-          สแกน QR Code เข้า-ออกงาน และคำนวณชั่วโมงค่าจ้างรายวัน
+          สแกน QR Code เข้า-ออกงาน (พนักงานประจำ / พาร์ทไทม์) และคำนวณชั่วโมงค่าจ้าง
         </p>
       </div>
 
@@ -290,7 +290,7 @@ export const PartTimeCheckinMobilePage: React.FC = () => {
             {currentTime.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
           </div>
           <p className="text-[10px] text-slate-500 font-medium">
-            เวลาเปิดร้าน: 09:00 - 18:00 น. • ค่าจ้างเริ่มต้น ฿40/ชม.
+            เวลาเปิดร้าน: 09:00 - 18:00 น. • อัตราค่าจ้างเริ่มต้น ฿40/ชม.
           </p>
         </div>
 
@@ -299,7 +299,7 @@ export const PartTimeCheckinMobilePage: React.FC = () => {
           <div className="flex items-center justify-between">
             <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
               <UserCheck className="w-4 h-4 text-amber-400" />
-              <span>เลือกชื่อพนักงานพาร์ทไทม์:</span>
+              <span>เลือกชื่อพนักงาน (ประจำ / พาร์ทไทม์):</span>
             </label>
 
             <button
@@ -317,7 +317,7 @@ export const PartTimeCheckinMobilePage: React.FC = () => {
             <div className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-2xl text-center space-y-2">
               <AlertCircle className="w-6 h-6 text-amber-400 mx-auto" />
               <p className="text-xs font-bold text-amber-300">
-                ยังไม่พบรายชื่อพนักงานพาร์ทไทม์ในระบบ
+                ยังไม่พบรายชื่อพนักงานในระบบ
               </p>
               <p className="text-[11px] text-slate-400">
                 กรุณาให้แอดมินหรือเจ้าของร้านเพิ่มรายชื่อที่เครื่อง POS หน้าร้าน แล้วกดปุ่มดึงข้อมูล
@@ -341,6 +341,7 @@ export const PartTimeCheckinMobilePage: React.FC = () => {
               >
                 {staffList.map(st => (
                   <option key={st.id} value={st.id}>
+                    {st.employmentType === 'FULL_TIME' ? '👔 [ประจำ] ' : '⏱️ [พาร์ทไทม์] '}
                     {st.name} {st.nickname ? `(${st.nickname})` : ''} - ฿{st.hourlyRate || 40}/ชม.
                   </option>
                 ))}
