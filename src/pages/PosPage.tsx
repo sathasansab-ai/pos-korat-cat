@@ -745,13 +745,38 @@ export const PosPage: React.FC<PosPageProps> = ({
 
   const handleAddCustomItem = (e: React.FormEvent) => {
     e.preventDefault();
-    const price = parseFloat(customItemPrice) || 0;
+    let price = parseFloat(customItemPrice) || 0;
     if (price <= 0) {
       alert('กรุณากรอกราคาที่ถูกต้อง (มากกว่า 0 บาท)');
       return;
     }
     const name = customItemName.trim() || 'สินค้ากำหนดราคาเอง / ค่าบริการ';
-    const qty = Math.max(1, customItemQty);
+    let qty = Math.max(1, customItemQty);
+
+    // Guard against swapping Price and Quantity inputs
+    if (price === 1 && qty >= 10) {
+      const confirmSwap = confirm(
+        `⚠️ แจ้งเตือนความผิดพลาดที่อาจเกิดขึ้น:\n` +
+        `คุณระบุ "ราคาต่อหน่วย = 1 บาท" และ "จำนวน = ${qty} ชิ้น" สำหรับ "${name}"\n\n` +
+        `คุณต้องการสลับเป็น:\n` +
+        `• ราคา: ${qty.toLocaleString()} บาท\n` +
+        `• จำนวน: 1 ชิ้น\n` +
+        `ใช่หรือไม่? (แนะนำให้กด [OK] หากตั้งใจขาย 1 ชิ้น ในราคา ${qty} บาท)`
+      );
+      if (confirmSwap) {
+        price = qty;
+        qty = 1;
+        setCustomItemPrice(price.toString());
+        setCustomItemQty(1);
+      } else {
+        const doubleConfirm = confirm(`ยืนยันจะขาย ${name} ในราคาชิ้นละ 1 บาท จำนวน ${qty} ชิ้น จริงหรือไม่?`);
+        if (!doubleConfirm) return;
+      }
+    } else if (qty >= 50) {
+      const confirmLargeQty = confirm(`⚠️ คุณกำลังระบุจำนวนมากถึง ${qty} ชิ้น กรุณายืนยันว่าไม่ใช่การใส่ราคาในช่องจำนวน`);
+      if (!confirmLargeQty) return;
+    }
+
     const customId = `custom-${Date.now()}`;
     const customSku = `CUSTOM-${Date.now().toString().slice(-4)}`;
 

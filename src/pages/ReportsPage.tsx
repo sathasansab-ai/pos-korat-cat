@@ -27,7 +27,9 @@ import {
   Compass,
   CalendarDays,
   CheckSquare,
-  CreditCard
+  CreditCard,
+  AlertCircle,
+  Sparkles
 } from 'lucide-react';
 import { db } from '../db';
 import type { Order, Shift, StoreSettings, ConsignmentVendor, SalesChannel, GenderType, AgeRangeType, NationalityType, CustomMadeOrder } from '../types';
@@ -72,6 +74,7 @@ export const ReportsPage: React.FC = () => {
   // Monthly Sales Report States
   const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7)); // e.g. "2026-11"
   const [monthlySearchQuery, setMonthlySearchQuery] = useState('');
+  const [topProductsSortBy, setTopProductsSortBy] = useState<'REVENUE' | 'QTY'>('REVENUE');
 
   // Batch Demographic Tagging Modal
   const [isBatchDemographicModalOpen, setIsBatchDemographicModalOpen] = useState(false);
@@ -221,7 +224,9 @@ export const ReportsPage: React.FC = () => {
   let monthlyCogs = 0;
   monthlyOrders.forEach(o => {
     o.items.forEach(it => {
-      monthlyCogs += (it.costPrice || 0) * it.qty;
+      const isSwapped = (it.unitPrice === 1 && it.qty >= 10 && it.lineTotal === it.qty);
+      const actualQty = isSwapped ? 1 : it.qty;
+      monthlyCogs += (it.costPrice || 0) * actualQty;
     });
   });
   const monthlyGrossProfit = monthlyRevenue - monthlyCogs;
@@ -231,6 +236,12 @@ export const ReportsPage: React.FC = () => {
   const monthlyCash = monthlyOrders.reduce((sum, o) => sum + (o.payments.find(p => p.method === 'CASH')?.amount || 0), 0);
   const monthlyPromptPay = monthlyOrders.reduce((sum, o) => sum + (o.payments.find(p => p.method === 'PROMPTPAY')?.amount || 0), 0);
 
+  // Suspicious orders detection: where price was entered as 1 baht and qty equals lineTotal (swapped inputs)
+  const suspiciousOrders = orders.filter(o => 
+    o.status === 'COMPLETED' &&
+    o.items.some(it => it.unitPrice === 1 && it.qty >= 10 && it.lineTotal === it.qty)
+  );
+
   // Monthly Daily Breakdown Map
   const monthlyDailyMap = new Map<string, { date: string; revenue: number; cogs: number; profit: number; bills: number; cash: number; promptpay: number }>();
   monthlyOrders.forEach(o => {
@@ -239,7 +250,9 @@ export const ReportsPage: React.FC = () => {
     existing.revenue += o.netTotal;
     existing.bills += 1;
     o.items.forEach(it => {
-      existing.cogs += (it.costPrice || 0) * it.qty;
+      const isSwapped = (it.unitPrice === 1 && it.qty >= 10 && it.lineTotal === it.qty);
+      const actualQty = isSwapped ? 1 : it.qty;
+      existing.cogs += (it.costPrice || 0) * actualQty;
     });
     existing.profit = existing.revenue - existing.cogs;
     o.payments.forEach(p => {
@@ -255,12 +268,21 @@ export const ReportsPage: React.FC = () => {
   monthlyOrders.forEach(o => {
     o.items.forEach(it => {
       const exist = monthlyProductMap.get(it.productName) || { name: it.productName, qty: 0, revenue: 0 };
-      exist.qty += it.qty;
+      // Smart detection: If unitPrice is 1 baht and qty is equal to lineTotal and qty >= 10,
+      // this indicates an accidental swap where lineTotal was typed into qty and 1 was typed into price!
+      const isSwapped = (it.unitPrice === 1 && it.qty >= 10 && it.lineTotal === it.qty);
+      const actualQty = isSwapped ? 1 : it.qty;
+      exist.qty += actualQty;
       exist.revenue += it.lineTotal;
       monthlyProductMap.set(it.productName, exist);
     });
   });
-  const monthlyTopProducts = Array.from(monthlyProductMap.values()).sort((a, b) => b.qty - a.qty).slice(0, 10);
+  const monthlyTopProducts = Array.from(monthlyProductMap.values()).sort((a, b) => {
+    if (topProductsSortBy === 'REVENUE') {
+      return b.revenue - a.revenue;
+    }
+    return b.qty - a.qty;
+  }).slice(0, 10);
 
   // Filtered monthly itemized orders for search
   const filteredMonthlyOrders = monthlyOrders.filter(o => {
@@ -385,7 +407,10 @@ export const ReportsPage: React.FC = () => {
   filteredOrders.forEach(o => {
     const g: GenderType = o.customerGender || 'UNSPECIFIED';
     const a: AgeRangeType = o.customerAgeRange || 'UNSPECIFIED';
-    const totalOrderQty = o.items.reduce((s, it) => s + it.qty, 0);
+    const totalOrderQty = o.items.reduce((s, it) => {
+      const isSwapped = (it.unitPrice === 1 && it.qty >= 10 && it.lineTotal === it.qty);
+      return s + (isSwapped ? 1 : it.qty);
+    }, 0);
 
     // Origin / Tourist Classification
     const nat = o.customerNationality || 'THAI';
@@ -434,9 +459,11 @@ export const ReportsPage: React.FC = () => {
       ageStats[a].itemsCount += totalOrderQty;
 
       o.items.forEach(it => {
+        const isSwapped = (it.unitPrice === 1 && it.qty >= 10 && it.lineTotal === it.qty);
+        const actualQty = isSwapped ? 1 : it.qty;
         const key = it.productName;
         const exist = ageStats[a].productMap.get(key) || { name: key, qty: 0, revenue: 0 };
-        exist.qty += it.qty;
+        exist.qty += actualQty;
         exist.revenue += it.lineTotal;
         ageStats[a].productMap.set(key, exist);
       });
@@ -1386,6 +1413,60 @@ export const ReportsPage: React.FC = () => {
     GoogleSheetsBridge.downloadCsv(csv, `รายงานยอดขายรายเดือน_${selectedMonth}_${new Date().toISOString().slice(0, 10)}.csv`);
   };
 
+  // One-Click Database Repair for Swapped Quantity/Price Bills
+  const handleFixSwappedBillItems = async () => {
+    if (suspiciousOrders.length === 0) {
+      alert('ไม่พบบิลที่มีข้อมูลจำนวนสลับกับราคาในระบบ');
+      return;
+    }
+
+    if (!confirm(
+      `🛠️ ตรวจพบบิลที่มีการกรอกจำนวนสลับกับราคา ${suspiciousOrders.length} บิล\n` +
+      `เช่น บันทึกเป็น 499 ชิ้น ชิ้นละ 1 บาท (ความจริงคือ 1 ชิ้น ราคา 499 บาท)\n\n` +
+      `ต้องการแก้ไขข้อมูลในฐานข้อมูลให้ถูกต้องสมบูรณ์ (ปรับจำนวนเป็น 1 ชิ้น, ราคาต่อหน่วยเท่ากับยอดเงินจริง) ทันทีหรือไม่?`
+    )) {
+      return;
+    }
+
+    try {
+      let fixedItemsCount = 0;
+      for (const order of suspiciousOrders) {
+        let orderChanged = false;
+        const fixedItems = order.items.map(it => {
+          if (it.unitPrice === 1 && it.qty >= 10 && it.lineTotal === it.qty) {
+            orderChanged = true;
+            fixedItemsCount++;
+            return {
+              ...it,
+              qty: 1,
+              unitPrice: it.lineTotal,
+              attributes: {
+                ...(it.attributes || {}),
+                '_autoFixed': 'แก้ไขจำนวนสลับกับราคา (1 ชิ้น)'
+              }
+            };
+          }
+          return it;
+        });
+
+        if (orderChanged) {
+          const updatedOrder: Order = {
+            ...order,
+            items: fixedItems,
+            isSynced: false
+          };
+          await db.orders.put(updatedOrder);
+          CloudSync.pushOrder(updatedOrder);
+        }
+      }
+
+      loadData();
+      alert(`✅ ปรับแก้ข้อมูลสำเร็จ ${fixedItemsCount} รายการ!\nฐานข้อมูลและตารางสินค้าขายดีแสดงผลถูกต้องตรงตามความเป็นจริงเรียบร้อยแล้วครับ`);
+    } catch (err: any) {
+      alert(`เกิดข้อผิดพลาดในการแก้ไข: ${err.message}`);
+    }
+  };
+
   // Print Official A4 Monthly Financial Statement
   const handlePrintMonthlyStatementA4 = () => {
     const printWin = window.open('', '_blank');
@@ -1508,7 +1589,7 @@ export const ReportsPage: React.FC = () => {
             </tbody>
           </table>
 
-          <div style="font-weight: bold; font-size: 11px; margin-top: 10px; margin-bottom: 4px; color: #0f172a;">2. สินค้าขายดีประจำเดือน (Top 5 Best Sellers)</div>
+          <div style="font-weight: bold; font-size: 11px; margin-top: 10px; margin-bottom: 4px; color: #0f172a;">2. สินค้าขายดีประจำเดือน (Top 5 Best Sellers ${topProductsSortBy === 'REVENUE' ? '- เรียงตามยอดขาย' : '- เรียงตามจำนวนชิ้น'})</div>
           <table class="sheet">
             <thead>
               <tr>
@@ -2224,6 +2305,36 @@ export const ReportsPage: React.FC = () => {
               </div>
             </div>
 
+            {/* Suspicious Swapped Bill Items Alert & One-Click Fix */}
+            {suspiciousOrders.length > 0 && (
+              <div className="p-4 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-50 border-2 border-amber-300 rounded-2xl shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 animate-in fade-in">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/20 text-amber-700 flex items-center justify-center shrink-0 border border-amber-300">
+                    <AlertCircle className="w-6 h-6 text-amber-600" />
+                  </div>
+                  <div>
+                    <div className="text-xs font-black text-amber-950 flex items-center gap-2">
+                      <span>⚠️ ตรวจพบบิลที่มีการกรอกจำนวนสลับกับราคา ({suspiciousOrders.length} บิล)</span>
+                      <span className="text-[10px] bg-amber-200 text-amber-900 font-extrabold px-2 py-0.5 rounded-full">
+                        รายงานแก้แสดงผลชั่วคราวแล้ว
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-amber-800 mt-0.5">
+                      พบรายการเช่น <b>กระเป๋าจีบ ผ้ากัญชง</b> หรือ <b>กล่องใส่ของฝาก</b> บันทึกเป็นชิ้นละ 1 บาท แต่ใส่จำนวน 499 ชิ้น / 99 ชิ้น (ทำให้ยอดจำนวนชิ้นในสินค้าขายดีพุ่งผิดปกติ)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleFixSwappedBillItems}
+                  className="px-4 py-2 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white font-black rounded-xl text-xs flex items-center gap-1.5 shadow-md transition active:scale-95 shrink-0"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  <span>คลิกเดียว: ปรับแก้ข้อมูลในบิลจริงให้ตรงความจริง 100%</span>
+                </button>
+              </div>
+            )}
+
             {/* Daily Breakdown Table & Top Best Sellers */}
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {/* Daily Table (col-span-2) */}
@@ -2284,11 +2395,35 @@ export const ReportsPage: React.FC = () => {
 
               {/* Top Best Sellers of Month (col-span-1) */}
               <div className="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-xs">
-                <div className="p-4 bg-slate-50 border-b border-slate-200">
+                <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                   <h4 className="font-bold text-xs text-slate-800 flex items-center gap-1.5">
                     <Award className="w-4 h-4 text-amber-600" />
-                    <span>Top 10 สินค้าขายดีประจำเดือน</span>
+                    <span>Top 10 สินค้าขายดี</span>
                   </h4>
+                  <div className="flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-0.5 text-[10px]">
+                    <button
+                      type="button"
+                      onClick={() => setTopProductsSortBy('REVENUE')}
+                      className={`px-2 py-0.5 rounded font-bold transition ${
+                        topProductsSortBy === 'REVENUE'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      ฿ ยอดขาย
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTopProductsSortBy('QTY')}
+                      className={`px-2 py-0.5 rounded font-bold transition ${
+                        topProductsSortBy === 'QTY'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      📦 ชิ้น
+                    </button>
+                  </div>
                 </div>
                 <div className="p-4 space-y-2.5 max-h-96 overflow-y-auto">
                   {monthlyTopProducts.length === 0 ? (

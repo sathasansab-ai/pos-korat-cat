@@ -150,8 +150,33 @@ export const BackdatedSaleModal: React.FC<BackdatedSaleModalProps> = ({
       alert('กรุณากรอกชื่อสินค้า');
       return;
     }
-    const price = parseFloat(customItemPrice) || 0;
-    const qty = Math.max(1, customItemQty);
+    let price = parseFloat(customItemPrice) || 0;
+    let qty = Math.max(1, customItemQty);
+
+    // Guard against swapping Price and Quantity inputs
+    if (price === 1 && qty >= 10) {
+      const confirmSwap = confirm(
+        `⚠️ แจ้งเตือนความผิดพลาดที่อาจเกิดขึ้น:\n` +
+        `คุณระบุ "ราคาต่อหน่วย = 1 บาท" และ "จำนวน = ${qty} ชิ้น" สำหรับ "${customItemName.trim()}"\n\n` +
+        `คุณต้องการสลับเป็น:\n` +
+        `• ราคา: ${qty.toLocaleString()} บาท\n` +
+        `• จำนวน: 1 ชิ้น\n` +
+        `ใช่หรือไม่? (แนะนำให้กด [OK] หากตั้งใจบันทึก 1 ชิ้น ในราคา ${qty} บาท)`
+      );
+      if (confirmSwap) {
+        price = qty;
+        qty = 1;
+        setCustomItemPrice(price.toString());
+        setCustomItemQty(1);
+      } else {
+        const doubleConfirm = confirm(`ยืนยันจะขายในราคาชิ้นละ 1 บาท จำนวน ${qty} ชิ้น จริงหรือไม่?`);
+        if (!doubleConfirm) return;
+      }
+    } else if (qty >= 50) {
+      const confirmLargeQty = confirm(`⚠️ คุณกำลังระบุจำนวนมากถึง ${qty} ชิ้น กรุณายืนยันว่าไม่ใช่การใส่ราคาในช่องจำนวน`);
+      if (!confirmLargeQty) return;
+    }
+
     const newItem: BackdatedCartItem = {
       variantId: `custom-bkd-${Date.now()}`,
       productName: customItemName.trim(),
