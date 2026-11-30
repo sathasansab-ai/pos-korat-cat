@@ -50,6 +50,8 @@ export const ReportsPage: React.FC = () => {
   const [customOrders, setCustomOrders] = useState<CustomMadeOrder[]>([]);
   const [arSearchQuery, setArSearchQuery] = useState('');
   const [arAgingFilter, setArAgingFilter] = useState<'ALL' | 'OVERDUE' | 'DUE_SOON' | 'NORMAL'>('ALL');
+  const [arSubTab, setArSubTab] = useState<'CUSTOM_ORDERS' | 'ONLINE_PLATFORMS'>('CUSTOM_ORDERS');
+  const [onlinePlatformFilter, setOnlinePlatformFilter] = useState<string>('ALL');
 
   // Add Vendor Modal State
   const [isAddVendorOpen, setIsAddVendorOpen] = useState(false);
@@ -193,28 +195,41 @@ export const ReportsPage: React.FC = () => {
   const todayRevenue = todayOrders.reduce((sum, o) => sum + o.netTotal, 0);
   const todayBills = todayOrders.length;
   const todayCash = todayOrders.reduce((sum, o) => {
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    if (isOnline) return sum;
     const c = o.payments?.find(p => p.method === 'CASH')?.amount || 0;
     return sum + c;
   }, 0);
   const todayPromptPay = todayOrders.reduce((sum, o) => {
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    if (isOnline) return sum;
     const p = o.payments?.find(p => p.method === 'PROMPTPAY')?.amount || 0;
     return sum + p;
   }, 0);
+  const todayOnline = todayOrders.reduce((sum, o) => {
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    return isOnline ? sum + o.netTotal : sum;
+  }, 0);
 
   // Breakdown by Date (Daily summary)
-  const dailyMap = new Map<string, { revenue: number; cogs: number; orders: number; cash: number; promptpay: number }>();
+  const dailyMap = new Map<string, { revenue: number; cogs: number; orders: number; cash: number; promptpay: number; online: number }>();
   filteredOrders.forEach(o => {
     const dayKey = new Date(o.timestamp).toLocaleDateString('th-TH');
-    const existing = dailyMap.get(dayKey) || { revenue: 0, cogs: 0, orders: 0, cash: 0, promptpay: 0 };
+    const existing = dailyMap.get(dayKey) || { revenue: 0, cogs: 0, orders: 0, cash: 0, promptpay: 0, online: 0 };
     existing.revenue += o.netTotal;
     existing.orders += 1;
     o.items.forEach(i => {
       existing.cogs += (i.costPrice || 0) * i.qty;
     });
-    o.payments.forEach(p => {
-      if (p.method === 'CASH') existing.cash += p.amount;
-      if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
-    });
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    if (isOnline) {
+      existing.online += o.netTotal;
+    } else {
+      o.payments.forEach(p => {
+        if (p.method === 'CASH') existing.cash += p.amount;
+        if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
+      });
+    }
     dailyMap.set(dayKey, existing);
   });
 
@@ -233,8 +248,20 @@ export const ReportsPage: React.FC = () => {
   const monthlyMarginPercent = monthlyRevenue > 0 ? (monthlyGrossProfit / monthlyRevenue) * 100 : 0;
   const monthlyBills = monthlyOrders.length;
   const monthlyAvgBasket = monthlyBills > 0 ? monthlyRevenue / monthlyBills : 0;
-  const monthlyCash = monthlyOrders.reduce((sum, o) => sum + (o.payments.find(p => p.method === 'CASH')?.amount || 0), 0);
-  const monthlyPromptPay = monthlyOrders.reduce((sum, o) => sum + (o.payments.find(p => p.method === 'PROMPTPAY')?.amount || 0), 0);
+  const monthlyCash = monthlyOrders.reduce((sum, o) => {
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    if (isOnline) return sum;
+    return sum + (o.payments.find(p => p.method === 'CASH')?.amount || 0);
+  }, 0);
+  const monthlyPromptPay = monthlyOrders.reduce((sum, o) => {
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    if (isOnline) return sum;
+    return sum + (o.payments.find(p => p.method === 'PROMPTPAY')?.amount || 0);
+  }, 0);
+  const monthlyOnline = monthlyOrders.reduce((sum, o) => {
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    return isOnline ? sum + o.netTotal : sum;
+  }, 0);
 
   // Suspicious orders detection: where price was entered as 1 baht and qty equals lineTotal (swapped inputs)
   const suspiciousOrders = orders.filter(o => 
@@ -243,10 +270,10 @@ export const ReportsPage: React.FC = () => {
   );
 
   // Monthly Daily Breakdown Map
-  const monthlyDailyMap = new Map<string, { date: string; revenue: number; cogs: number; profit: number; bills: number; cash: number; promptpay: number }>();
+  const monthlyDailyMap = new Map<string, { date: string; revenue: number; cogs: number; profit: number; bills: number; cash: number; promptpay: number; online: number }>();
   monthlyOrders.forEach(o => {
     const dateStr = o.timestamp.slice(0, 10);
-    const existing = monthlyDailyMap.get(dateStr) || { date: dateStr, revenue: 0, cogs: 0, profit: 0, bills: 0, cash: 0, promptpay: 0 };
+    const existing = monthlyDailyMap.get(dateStr) || { date: dateStr, revenue: 0, cogs: 0, profit: 0, bills: 0, cash: 0, promptpay: 0, online: 0 };
     existing.revenue += o.netTotal;
     existing.bills += 1;
     o.items.forEach(it => {
@@ -255,10 +282,15 @@ export const ReportsPage: React.FC = () => {
       existing.cogs += (it.costPrice || 0) * actualQty;
     });
     existing.profit = existing.revenue - existing.cogs;
-    o.payments.forEach(p => {
-      if (p.method === 'CASH') existing.cash += p.amount;
-      if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
-    });
+    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+    if (isOnline) {
+      existing.online += o.netTotal;
+    } else {
+      o.payments.forEach(p => {
+        if (p.method === 'CASH') existing.cash += p.amount;
+        if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
+      });
+    }
     monthlyDailyMap.set(dateStr, existing);
   });
   const monthlyDailyList = Array.from(monthlyDailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -325,6 +357,24 @@ export const ReportsPage: React.FC = () => {
       const matchOrderNo = co.orderNo.toLowerCase().includes(q);
       const matchItem = co.itemDescription.toLowerCase().includes(q);
       return matchName || matchPhone || matchOrderNo || matchItem;
+    }
+    return true;
+  });
+
+  // Online Platform AR (TikTok, Shopee, Lazada, LINE, Facebook ฯลฯ)
+  const onlinePlatformOrders = orders.filter(o => o.status === 'COMPLETED' && o.salesChannel && o.salesChannel !== 'STORE_FRONT');
+  const totalOnlineArGross = onlinePlatformOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0);
+  const totalOnlineArOrders = onlinePlatformOrders.length;
+
+  const filteredOnlineArOrders = onlinePlatformOrders.filter(o => {
+    if (onlinePlatformFilter !== 'ALL' && o.salesChannel !== onlinePlatformFilter) return false;
+    if (arSearchQuery.trim()) {
+      const q = arSearchQuery.toLowerCase();
+      const matchOrderId = o.localOrderId.toLowerCase().includes(q);
+      const matchRef = (o.onlineOrderRef || '').toLowerCase().includes(q);
+      const matchStaff = (o.cashierName || '').toLowerCase().includes(q);
+      const matchItems = o.items.some(i => i.productName.toLowerCase().includes(q));
+      return matchOrderId || matchRef || matchStaff || matchItems;
     }
     return true;
   });
@@ -2110,11 +2160,11 @@ export const ReportsPage: React.FC = () => {
             }`}
           >
             <span>📋 บัญชีลูกหนี้ (AR)</span>
-            {totalArCount > 0 && (
+            {(totalArCount > 0 || totalOnlineArOrders > 0) && (
               <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono tabular-nums ${
                 reportTab === 'AR' ? 'bg-white text-rose-900 font-black' : 'bg-rose-200 text-rose-900 font-bold'
               }`}>
-                ฿{totalArAmount.toLocaleString()} ({totalArCount})
+                ฿{(totalArAmount + totalOnlineArGross).toLocaleString()} ({totalArCount + totalOnlineArOrders})
               </span>
             )}
           </button>
@@ -2245,6 +2295,25 @@ export const ReportsPage: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {/* Offline-First & Multi-Device Sync Explanation Banner */}
+            {monthlyDailyList.length > 0 && selectedMonth === new Date().toISOString().slice(0, 7) && (
+              <div className="px-4 py-3 bg-gradient-to-r from-sky-50 to-indigo-50 border border-sky-200 rounded-2xl text-xs text-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
+                <div className="flex items-center gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-sky-500/20 text-sky-700 flex items-center justify-center shrink-0 font-bold text-sm">
+                    ℹ️
+                  </div>
+                  <div>
+                    <div className="font-bold text-sky-950">
+                      คำแนะนำการตรวจเช็คยอดขายข้ามอุปกรณ์ (Offline-First Architecture)
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5">
+                      หากเปิดดูจากเครื่องคอมพิวเตอร์ที่บ้านแล้วเห็นยอดขายถึงวันที่ 24 พ.ย. เนื่องจากโควต้า Supabase Cloud Egress (ฟรี 5 GB) เกินกำหนด ทำให้หยุดรับข้อมูลเข้า Cloud ชั่วคราว — <b>แต่ยอดขายจริงตั้งแต่วันที่ 25 พ.ย. จนถึงปัจจุบัน บันทึกอยู่ในเครื่องคอมพิวเตอร์หน้าร้านครบถ้วน 100%</b> สามารถเปิดดูรายงานหรือพิมพ์ A4 ได้จากเครื่องหน้าร้านโดยตรง
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Monthly KPI Cards */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
@@ -3569,10 +3638,10 @@ export const ReportsPage: React.FC = () => {
               <div>
                 <h3 className="font-black text-slate-900 text-base flex items-center gap-2">
                   <span className="text-rose-600">📋</span>
-                  <span>บัญชีลูกหนี้การค้า & ยอดค้างชำระงานสั่งตัด (Accounts Receivable / AR)</span>
+                  <span>บัญชีลูกหนี้การค้า (Accounts Receivable / AR)</span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-1">
-                  ติดตามยอดเงินคงเหลือที่ลูกค้ายังไม่ได้ชำระจากงานสั่งผลิต/สั่งตัด วิเคราะห์อายุหนี้ และออกรายงานทางการเงิน
+                  ติดตามยอดเงินค้างชำระจากงานสั่งผลิต/สั่งตัด และยอดรอรับเงินโอนจากแพลตฟอร์มออนไลน์ (TikTok, Shopee, Lazada, LINE)
                 </p>
               </div>
 
@@ -3598,6 +3667,45 @@ export const ReportsPage: React.FC = () => {
               </div>
             </div>
 
+            {/* SUB-TABS: ✂️ งานสั่งตัดค้างชำระ VS 📦 ยอดรอรับเงินจากแพลตฟอร์มออนไลน์ */}
+            <div className="flex flex-wrap items-center gap-2 p-1.5 bg-slate-100 rounded-2xl w-fit">
+              <button
+                type="button"
+                onClick={() => setArSubTab('CUSTOM_ORDERS')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                  arSubTab === 'CUSTOM_ORDERS'
+                    ? 'bg-white text-rose-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>✂️ งานสั่งตัดค้างชำระ</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                  arSubTab === 'CUSTOM_ORDERS' ? 'bg-rose-100 text-rose-800' : 'bg-slate-200 text-slate-700'
+                }`}>
+                  {rawArOrders.length} รายการ (฿{totalArAmount.toLocaleString()})
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setArSubTab('ONLINE_PLATFORMS')}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-2 ${
+                  arSubTab === 'ONLINE_PLATFORMS'
+                    ? 'bg-white text-indigo-800 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>📦 ยอดรอรับเงินจากแพลตฟอร์มออนไลน์</span>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold ${
+                  arSubTab === 'ONLINE_PLATFORMS' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-200 text-slate-700'
+                }`}>
+                  {onlinePlatformOrders.length} ออเดอร์ (฿{totalOnlineArGross.toLocaleString()})
+                </span>
+              </button>
+            </div>
+
+            {arSubTab === 'CUSTOM_ORDERS' && (
+              <>
             {/* KPI Summary Cards */}
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               <div className="p-4 bg-gradient-to-br from-rose-50 to-red-100/60 rounded-2xl border border-rose-200 shadow-2xs">
@@ -3832,6 +3940,239 @@ export const ReportsPage: React.FC = () => {
                     </tfoot>
                   </table>
                 </div>
+              </div>
+            )}
+              </>
+            )}
+
+            {arSubTab === 'ONLINE_PLATFORMS' && (
+              <div className="space-y-6">
+                {/* Information Banner */}
+                <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-2xl text-xs text-indigo-950 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
+                  <div className="flex items-start gap-3">
+                    <span className="text-2xl mt-0.5">💡</span>
+                    <div>
+                      <h4 className="font-bold text-sm text-indigo-900">
+                        หลักการบันทึกบัญชีออเดอร์ออนไลน์ (TikTok, Shopee, Lazada, LINE ฯลฯ)
+                      </h4>
+                      <p className="text-[11.5px] text-indigo-800 mt-1 leading-relaxed">
+                        เมื่อพนักงานยิงขายที่ POS เพื่อจัดส่งพัสดุ ระบบจะ<strong>ตัดสต็อกหน้าร้านทันที</strong> แต่<strong>ไม่คำนวณเงินสด/เงินโอนเข้ากะหน้าร้าน</strong> เพื่อป้องกันเงินในลิ้นชักขาดตอนปิดกะ
+                        ยอดขายจะถูกบันทึกเป็น <strong>"ลูกหนี้การค้าแพลตฟอร์ม (AR)"</strong> เพื่อรอแพลตฟอร์มโอนเงินเข้าบัญชีธนาคารตามรอบบิล (หลังจากหักค่าธรรมเนียม/GP)
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* KPI Summary Cards */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                  <div className="p-4 bg-gradient-to-br from-indigo-50 to-blue-100/60 rounded-2xl border border-indigo-200 shadow-2xs">
+                    <div className="flex items-center justify-between text-indigo-800 mb-1">
+                      <span className="text-xs font-bold">ยอดรอรับโอนรวม (AR Online)</span>
+                      <DollarSign className="w-4 h-4 text-indigo-600" />
+                    </div>
+                    <div className="text-2xl font-black font-mono text-indigo-700">
+                      ฿{totalOnlineArGross.toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-indigo-600 font-medium mt-1">
+                      จาก {totalOnlineArOrders} ออเดอร์จัดส่ง
+                    </div>
+                  </div>
+
+                  <div className="p-4 bg-white rounded-2xl border border-slate-200 shadow-2xs">
+                    <div className="flex items-center justify-between text-slate-700 mb-1">
+                      <span className="text-xs font-bold flex items-center gap-1">
+                        <span>🎵</span> TikTok Shop
+                      </span>
+                    </div>
+                    <div className="text-2xl font-black font-mono text-slate-900">
+                      ฿{onlinePlatformOrders.filter(o => o.salesChannel === 'TIKTOK').reduce((s, o) => s + o.netTotal, 0).toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-slate-500 font-medium mt-1">
+                      {onlinePlatformOrders.filter(o => o.salesChannel === 'TIKTOK').length} ออเดอร์
+                    </div>
+                  </div>
+
+                  <div className="p-4 bg-white rounded-2xl border border-orange-200 shadow-2xs bg-gradient-to-br from-white to-orange-50/40">
+                    <div className="flex items-center justify-between text-orange-900 mb-1">
+                      <span className="text-xs font-bold flex items-center gap-1">
+                        <span>🛍️</span> Shopee
+                      </span>
+                    </div>
+                    <div className="text-2xl font-black font-mono text-orange-700">
+                      ฿{onlinePlatformOrders.filter(o => o.salesChannel === 'SHOPEE').reduce((s, o) => s + o.netTotal, 0).toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-orange-700 font-medium mt-1">
+                      {onlinePlatformOrders.filter(o => o.salesChannel === 'SHOPEE').length} ออเดอร์
+                    </div>
+                  </div>
+
+                  <div className="p-4 bg-white rounded-2xl border border-emerald-200 shadow-2xs bg-gradient-to-br from-white to-emerald-50/40">
+                    <div className="flex items-center justify-between text-emerald-900 mb-1">
+                      <span className="text-xs font-bold flex items-center gap-1">
+                        <span>💬</span> LINE / อื่นๆ
+                      </span>
+                    </div>
+                    <div className="text-2xl font-black font-mono text-emerald-700">
+                      ฿{onlinePlatformOrders.filter(o => o.salesChannel !== 'TIKTOK' && o.salesChannel !== 'SHOPEE').reduce((s, o) => s + o.netTotal, 0).toLocaleString()}
+                    </div>
+                    <div className="text-[11px] text-emerald-700 font-medium mt-1">
+                      {onlinePlatformOrders.filter(o => o.salesChannel !== 'TIKTOK' && o.salesChannel !== 'SHOPEE').length} ออเดอร์
+                    </div>
+                  </div>
+                </div>
+
+                {/* Filter and Search Bar */}
+                <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200/90 flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-bold text-slate-600 flex items-center gap-1 mr-1">
+                      <Filter className="w-3.5 h-3.5 text-slate-500" /> แพลตฟอร์ม:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setOnlinePlatformFilter('ALL')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 ${
+                        onlinePlatformFilter === 'ALL'
+                          ? 'bg-slate-900 text-white shadow-xs'
+                          : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      ทั้งหมด ({onlinePlatformOrders.length})
+                    </button>
+                    {(['TIKTOK', 'SHOPEE', 'LAZADA', 'LINE', 'FACEBOOK', 'OTHER_ONLINE'] as const).map(ch => {
+                      const count = onlinePlatformOrders.filter(o => o.salesChannel === ch).length;
+                      if (count === 0 && onlinePlatformFilter !== ch) return null;
+                      const cfg = SALES_CHANNEL_CONFIG[ch];
+                      return (
+                        <button
+                          key={ch}
+                          type="button"
+                          onClick={() => setOnlinePlatformFilter(ch)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition active:scale-95 flex items-center gap-1 ${
+                            onlinePlatformFilter === ch
+                              ? 'bg-indigo-700 text-white shadow-xs'
+                              : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span>{cfg.icon}</span>
+                          <span>{cfg.label.split(' ')[0]}</span>
+                          <span className="text-[10px] opacity-80">({count})</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Search Box */}
+                  <div className="relative min-w-[240px]">
+                    <input
+                      type="text"
+                      value={arSearchQuery}
+                      onChange={e => setArSearchQuery(e.target.value)}
+                      placeholder="ค้นหาเลขอ้างอิง, บิล, สินค้า..."
+                      className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                    />
+                    <span className="absolute left-2.5 top-2 text-slate-400 text-xs">🔍</span>
+                    {arSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setArSearchQuery('')}
+                        className="absolute right-2.5 top-1.5 text-slate-400 hover:text-slate-600 text-xs font-bold"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Table of Online Platform Orders */}
+                {filteredOnlineArOrders.length === 0 ? (
+                  <div className="p-12 bg-slate-50 rounded-2xl border border-dashed border-slate-300 text-center space-y-2">
+                    <div className="text-3xl">📦</div>
+                    <div className="font-bold text-slate-700 text-sm">ยังไม่มีรายการออเดอร์ออนไลน์</div>
+                    <p className="text-xs text-slate-500 max-w-md mx-auto">
+                      เมื่อมีออเดอร์จาก TikTok, Shopee, Lazada หรือ LINE ให้เลือกช่องทางออนไลน์ในหน้าคิดเงิน POS เพื่อยิงตัดสต็อกและบันทึก AR
+                    </p>
+                  </div>
+                ) : (
+                  <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
+                          <tr>
+                            <th className="p-3 w-10 text-center">#</th>
+                            <th className="p-3">วันที่ / เวลา</th>
+                            <th className="p-3">เลขที่บิล KCAT</th>
+                            <th className="p-3">ช่องทางแพลตฟอร์ม</th>
+                            <th className="p-3">เลขออเดอร์ / พัสดุ</th>
+                            <th className="p-3">แคชเชียร์</th>
+                            <th className="p-3">รายการสินค้าที่ตัดสต็อก</th>
+                            <th className="p-3 text-right font-black text-indigo-700">ยอดขายสุทธิ (AR)</th>
+                            <th className="p-3 text-center">สถานะบัญชี</th>
+                            <th className="p-3 text-center">เอกสาร</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100 bg-white">
+                          {filteredOnlineArOrders.map((o, idx) => {
+                            const ch = o.salesChannel || 'TIKTOK';
+                            const cfg = SALES_CHANNEL_CONFIG[ch];
+                            return (
+                              <tr key={o.id} className="hover:bg-slate-50/80 transition">
+                                <td className="p-3 text-center text-slate-400 font-mono text-[11px]">{idx + 1}</td>
+                                <td className="p-3 text-slate-500 whitespace-nowrap">
+                                  {new Date(o.timestamp).toLocaleDateString('th-TH')} {new Date(o.timestamp).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
+                                </td>
+                                <td className="p-3 font-mono font-bold text-slate-900">{o.localOrderId}</td>
+                                <td className="p-3">
+                                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${cfg?.badgeClass || 'bg-slate-100'}`}>
+                                    <span>{cfg?.icon}</span>
+                                    <span>{cfg?.label || ch}</span>
+                                  </span>
+                                </td>
+                                <td className="p-3 font-mono font-bold text-indigo-700">
+                                  {o.onlineOrderRef || '-'}
+                                </td>
+                                <td className="p-3 text-slate-700 whitespace-nowrap">{o.cashierName}</td>
+                                <td className="p-3">
+                                  <div className="font-medium text-slate-800 line-clamp-2">
+                                    {o.items.map(it => `${it.productName} (x${it.qty})`).join(', ')}
+                                  </div>
+                                </td>
+                                <td className="p-3 text-right font-mono font-black text-indigo-700 text-sm">
+                                  ฿{o.netTotal.toLocaleString()}
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap">
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                    ⏳ รอรับโอนจากแพลตฟอร์ม
+                                  </span>
+                                </td>
+                                <td className="p-3 text-center whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReceipt(o)}
+                                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition"
+                                  >
+                                    <Printer className="w-3.5 h-3.5 text-slate-600" />
+                                    <span>สลิป</span>
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot className="bg-slate-50 font-bold border-t-2 border-slate-300">
+                          <tr>
+                            <td colSpan={7} className="p-3 text-right text-slate-700">
+                              รวมยอดลูกหนี้แพลตฟอร์มออนไลน์ ({filteredOnlineArOrders.length} ออเดอร์):
+                            </td>
+                            <td className="p-3 text-right font-mono font-black text-indigo-700 text-sm">
+                              ฿{filteredOnlineArOrders.reduce((s, o) => s + o.netTotal, 0).toLocaleString()}
+                            </td>
+                            <td colSpan={2}></td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

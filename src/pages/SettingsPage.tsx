@@ -414,22 +414,42 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     }
   };
 
-  // Full Database JSON Backup Export
+  // Full Database JSON Backup Export (รวมทุกตาราง 100% สต็อก, บิล, กะ, สั่งตัด, พาร์ทไทม์)
   const handleExportBackup = async () => {
-    const [allSettings, allUsers, allProducts, allVariants, allPromos, allCustomers, allOrders, allShifts] = 
-      await Promise.all([
-        db.settings.toArray(),
-        db.users.toArray(),
-        db.products.toArray(),
-        db.variants.toArray(),
-        db.promotions.toArray(),
-        db.customers.toArray(),
-        db.orders.toArray(),
-        db.shifts.toArray()
-      ]);
+    const [
+      allSettings, 
+      allUsers, 
+      allProducts, 
+      allVariants, 
+      allPromos, 
+      allCustomers, 
+      allOrders, 
+      allShifts,
+      allCustomOrders,
+      allTransfers,
+      allConsignors,
+      allSettlements,
+      allPtStaff,
+      allPtAttendance
+    ] = await Promise.all([
+      db.settings.toArray(),
+      db.users.toArray(),
+      db.products.toArray(),
+      db.variants.toArray(),
+      db.promotions.toArray(),
+      db.customers.toArray(),
+      db.orders.toArray(),
+      db.shifts.toArray(),
+      db.customOrders.toArray(),
+      db.transfers.toArray(),
+      db.consignors.toArray(),
+      db.settlements.toArray(),
+      db.partTimeStaff.toArray(),
+      db.partTimeAttendance.toArray()
+    ]);
 
     const backupData = {
-      version: '2.0',
+      version: '3.0',
       timestamp: new Date().toISOString(),
       store: allSettings[0]?.storeName,
       data: {
@@ -440,7 +460,13 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         promotions: allPromos,
         customers: allCustomers,
         orders: allOrders,
-        shifts: allShifts
+        shifts: allShifts,
+        customOrders: allCustomOrders,
+        transfers: allTransfers,
+        consignors: allConsignors,
+        settlements: allSettlements,
+        partTimeStaff: allPtStaff,
+        partTimeAttendance: allPtAttendance
       }
     };
 
@@ -465,16 +491,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
         const json = JSON.parse(evt.target?.result as string);
         if (!json.data) throw new Error('โครงสร้างไฟล์ไม่ถูกต้อง');
 
-        if (confirm('คำเตือน: การกู้คืนข้อมูลจะนำเข้าข้อมูลและอัปเดตระบบ ยืนยันหรือไม่?')) {
-          if (json.data.settings) await db.settings.bulkPut(json.data.settings);
-          if (json.data.users) await db.users.bulkPut(json.data.users);
-          if (json.data.products) await db.products.bulkPut(json.data.products);
-          if (json.data.variants) await db.variants.bulkPut(json.data.variants);
-          if (json.data.promotions) await db.promotions.bulkPut(json.data.promotions);
-          if (json.data.customers) await db.customers.bulkPut(json.data.customers);
-          if (json.data.orders) await db.orders.bulkPut(json.data.orders);
-          if (json.data.shifts) await db.shifts.bulkPut(json.data.shifts);
-          alert('กู้คืนข้อมูลสำเร็จเรียบร้อย!');
+        if (confirm(`คำเตือน: การกู้คืนข้อมูลจะนำเข้าข้อมูลและอัปเดตระบบ\n(พบข้อมูลยอดขาย: ${json.data.orders?.length || 0} บิล, กะ: ${json.data.shifts?.length || 0} กะ)\n\nยืนยันนำเข้าข้อมูลลงในเครื่องนี้หรือไม่?`)) {
+          if (json.data.settings?.length) await db.settings.bulkPut(json.data.settings);
+          if (json.data.users?.length) await db.users.bulkPut(json.data.users);
+          if (json.data.products?.length) await db.products.bulkPut(json.data.products);
+          if (json.data.variants?.length) await db.variants.bulkPut(json.data.variants);
+          if (json.data.promotions?.length) await db.promotions.bulkPut(json.data.promotions);
+          if (json.data.customers?.length) await db.customers.bulkPut(json.data.customers);
+          if (json.data.orders?.length) await db.orders.bulkPut(json.data.orders);
+          if (json.data.shifts?.length) await db.shifts.bulkPut(json.data.shifts);
+          if (json.data.customOrders?.length) await db.customOrders.bulkPut(json.data.customOrders);
+          if (json.data.transfers?.length) await db.transfers.bulkPut(json.data.transfers);
+          if (json.data.consignors?.length) await db.consignors.bulkPut(json.data.consignors);
+          if (json.data.settlements?.length) await db.settlements.bulkPut(json.data.settlements);
+          if (json.data.partTimeStaff?.length) await db.partTimeStaff.bulkPut(json.data.partTimeStaff);
+          if (json.data.partTimeAttendance?.length) await db.partTimeAttendance.bulkPut(json.data.partTimeAttendance);
+
+          alert('✅ กู้คืนข้อมูลสำเร็จเรียบร้อย! ระบบอัปเดตยอดขายและข้อมูลทั้งหมดให้ตรงกันแล้ว');
           loadData();
           onSettingsUpdated();
         }

@@ -1074,8 +1074,11 @@ export const PosPage: React.FC<PosPageProps> = ({
       setAllVariants(freshAll);
 
       // 3. Update Shift Totals (Separating Cash vs Transfer accurately!)
-      const cashPortion = finalPayments.find(p => p.method === 'CASH')?.amount || 0;
-      const promptPayPortion = finalPayments.find(p => p.method === 'PROMPTPAY')?.amount || 0;
+      // ออเดอร์ออนไลน์ (TikTok, Shopee, Lazada, LINE ฯลฯ) ตัดเฉพาะสต็อกสินค้าหน้าร้านเท่านั้น
+      // "ไม่นำยอดเงินรวมเข้าในกะหน้าร้าน" เพื่อป้องกันไม่ให้เงินในลิ้นชักขาดตอนปิดกะ
+      const isOnlineSale = salesChannel !== 'STORE_FRONT';
+      const cashPortion = isOnlineSale ? 0 : (finalPayments.find(p => p.method === 'CASH')?.amount || 0);
+      const promptPayPortion = isOnlineSale ? 0 : (finalPayments.find(p => p.method === 'PROMPTPAY')?.amount || 0);
 
       await db.shifts.update(activeShift.id, {
         totalCashSales: (activeShift.totalCashSales || 0) + cashPortion,
@@ -2210,57 +2213,138 @@ export const PosPage: React.FC<PosPageProps> = ({
             </div>
 
             <div className="p-5 space-y-4">
-              {/* 3 DISTINCT PAYMENT BUTTONS */}
-              <div className="grid grid-cols-3 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMode('CASH');
-                    setCashTendered(finalNetTotal.toString());
-                  }}
-                  className={`py-3 px-2 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1 ${
-                    paymentMode === 'CASH'
-                      ? 'border-amber-500 bg-amber-50 text-amber-900 font-bold ring-2 ring-amber-400'
-                      : 'border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100'
-                  }`}
-                >
-                  <Banknote className="w-5 h-5 text-emerald-600" />
-                  <span className="text-xs">เงินสดเต็มจำนวน</span>
-                </button>
+              {/* Sales Channel Selector (หน้าร้าน vs ออเดอร์ออนไลน์ TikTok/Shopee/LINE) */}
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                    <span>📦 ช่องทางจำหน่าย:</span>
+                  </label>
+                  {salesChannel !== 'STORE_FRONT' ? (
+                    <span className="text-[10px] bg-purple-100 text-purple-800 font-bold px-2 py-0.5 rounded-full border border-purple-200 animate-pulse">
+                      ✓ ออเดอร์ออนไลน์ (ตัดสต็อกอย่างเดียว ไม่นับเงินเข้ากะ)
+                    </span>
+                  ) : (
+                    <span className="text-[10px] text-slate-500 font-semibold">
+                      (คิดเงินเข้ากะหน้าร้านตามปกติ)
+                    </span>
+                  )}
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMode('PROMPTPAY');
-                    setCashTendered('0');
-                  }}
-                  className={`py-3 px-2 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1 ${
-                    paymentMode === 'PROMPTPAY'
-                      ? 'border-sky-500 bg-sky-50 text-sky-900 font-bold ring-2 ring-sky-400'
-                      : 'border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100'
-                  }`}
-                >
-                  <QrCode className="w-5 h-5 text-sky-600" />
-                  <span className="text-xs">สแกน QR เต็มจำนวน</span>
-                </button>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-1.5 text-xs font-bold">
+                  {[
+                    { id: 'STORE_FRONT' as SalesChannel, label: '🏪 หน้าร้าน', desc: 'เงินสด/โอนเข้ากะ' },
+                    { id: 'TIKTOK' as SalesChannel, label: '🎵 TikTok', desc: 'ตัดสต็อก (รอโอน)' },
+                    { id: 'SHOPEE' as SalesChannel, label: '🛒 Shopee', desc: 'ตัดสต็อก (รอโอน)' },
+                    { id: 'LAZADA' as SalesChannel, label: '🛍️ Lazada', desc: 'ตัดสต็อก (รอโอน)' },
+                    { id: 'LINE' as SalesChannel, label: '💬 LINE', desc: 'ตัดสต็อก (รอโอน)' },
+                    { id: 'FACEBOOK' as SalesChannel, label: '📘 Facebook', desc: 'ตัดสต็อก (รอโอน)' },
+                    { id: 'OTHER_ONLINE' as SalesChannel, label: '🌐 ออนไลน์อื่นๆ', desc: 'ตัดสต็อก (รอโอน)' }
+                  ].map(ch => {
+                    const isSelected = salesChannel === ch.id;
+                    return (
+                      <button
+                        key={ch.id}
+                        type="button"
+                        onClick={() => {
+                          setSalesChannel(ch.id);
+                          if (ch.id !== 'STORE_FRONT') {
+                            setPaymentMode('PROMPTPAY');
+                            setCashTendered('0');
+                          }
+                        }}
+                        className={`p-2 rounded-xl border text-center transition flex flex-col items-center justify-center gap-0.5 active:scale-95 ${
+                          isSelected
+                            ? ch.id === 'STORE_FRONT'
+                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                              : 'bg-purple-600 text-white border-purple-600 shadow-sm'
+                            : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-200'
+                        }`}
+                      >
+                        <span className="text-xs font-black">{ch.label}</span>
+                        <span className="text-[9px] opacity-80 font-normal">{ch.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setPaymentMode('SPLIT');
-                    setSplitCashAmount(Math.round(finalNetTotal / 2));
-                    setSplitPromptPayAmount(finalNetTotal - Math.round(finalNetTotal / 2));
-                  }}
-                  className={`py-3 px-2 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1 ${
-                    paymentMode === 'SPLIT'
-                      ? 'border-purple-500 bg-purple-50 text-purple-900 font-bold ring-2 ring-purple-400'
-                      : 'border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-5 h-5 text-purple-600" />
-                  <span className="text-xs">แบ่งชำระ (สด + โอน)</span>
-                </button>
+                {salesChannel !== 'STORE_FRONT' && (
+                  <div className="pt-1.5 space-y-1.5 animate-in slide-in-from-top-1">
+                    <input
+                      type="text"
+                      value={onlineOrderRef}
+                      onChange={e => setOnlineOrderRef(e.target.value)}
+                      placeholder="🔍 ใส่เลขออเดอร์ออนไลน์ / เลขพัสดุ (เช่น TT-8891 หรือ TH1234567)"
+                      className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl text-xs font-mono placeholder:text-slate-400 focus:ring-2 focus:ring-purple-400 outline-none"
+                    />
+                    <div className="p-2.5 bg-purple-50/80 border border-purple-200 rounded-xl text-[11px] text-purple-900 leading-relaxed">
+                      💡 <b>ระบบกะและการเงิน:</b> ระบบจะตัดสต็อกหน้าร้านทันที แต่ <b>ยอดเงิน ฿{finalNetTotal.toLocaleString()} จะไม่ถูกนับรวมเข้ากะหน้าร้าน</b> ทำให้ตอนปิดกะพนักงานส่งเงินตามเงินสดในลิ้นชักได้ตรงเป๊ะ ไม่ติดลบ/ไม่ขาด โดยยอดนี้จะถูกบันทึกเป็น <b>"ลูกหนี้การค้า (AR) รอแพลตฟอร์มโอนเงินเข้าบัญชี"</b>
+                    </div>
+                  </div>
+                )}
               </div>
+
+              {/* 3 DISTINCT PAYMENT BUTTONS */}
+              {salesChannel === 'STORE_FRONT' ? (
+                <div className="grid grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMode('CASH');
+                      setCashTendered(finalNetTotal.toString());
+                    }}
+                    className={`py-3 px-2 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1 ${
+                      paymentMode === 'CASH'
+                        ? 'border-amber-500 bg-amber-50 text-amber-900 font-bold ring-2 ring-amber-400'
+                        : 'border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Banknote className="w-5 h-5 text-emerald-600" />
+                    <span className="text-xs">เงินสดเต็มจำนวน</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMode('PROMPTPAY');
+                      setCashTendered('0');
+                    }}
+                    className={`py-3 px-2 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1 ${
+                      paymentMode === 'PROMPTPAY'
+                        ? 'border-sky-500 bg-sky-50 text-sky-900 font-bold ring-2 ring-sky-400'
+                        : 'border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100'
+                    }`}
+                  >
+                    <QrCode className="w-5 h-5 text-sky-600" />
+                    <span className="text-xs">สแกน QR เต็มจำนวน</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPaymentMode('SPLIT');
+                      setSplitCashAmount(Math.round(finalNetTotal / 2));
+                      setSplitPromptPayAmount(finalNetTotal - Math.round(finalNetTotal / 2));
+                    }}
+                    className={`py-3 px-2 rounded-2xl border text-center transition flex flex-col items-center justify-center gap-1 ${
+                      paymentMode === 'SPLIT'
+                        ? 'border-purple-500 bg-purple-50 text-purple-900 font-bold ring-2 ring-purple-400'
+                        : 'border-slate-200 text-slate-600 bg-slate-50 hover:bg-slate-100'
+                    }`}
+                  >
+                    <SlidersHorizontal className="w-5 h-5 text-purple-600" />
+                    <span className="text-xs">แบ่งชำระ (สด + โอน)</span>
+                  </button>
+                </div>
+              ) : (
+                <div className="p-3 bg-purple-50 border border-purple-300 rounded-2xl text-center space-y-1">
+                  <div className="text-xs font-extrabold text-purple-900 flex items-center justify-center gap-1.5">
+                    <span>📦 โหมดจัดส่งพัสดุออนไลน์ ({SALES_CHANNEL_CONFIG[salesChannel]?.label || salesChannel})</span>
+                  </div>
+                  <div className="text-[11px] text-purple-700">
+                    ลูกค้าระบบออนไลน์ชำระเงินผ่านแพลตฟอร์มแล้ว (ยอดสุทธิ ฿{finalNetTotal.toLocaleString()} ไม่นับเข้าเงินส่งกะ)
+                  </div>
+                </div>
+              )}
 
               {/* CASH MODE */}
               {paymentMode === 'CASH' && (

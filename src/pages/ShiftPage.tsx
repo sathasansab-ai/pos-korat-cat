@@ -39,17 +39,23 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   const [liveShift, setLiveShift] = useState<Shift | null>(activeShift);
   const [liveCashSales, setLiveCashSales] = useState(0);
   const [livePromptPaySales, setLivePromptPaySales] = useState(0);
+  const [liveOnlineSales, setLiveOnlineSales] = useState(0);
+  const [liveOnlineCount, setLiveOnlineCount] = useState(0);
   const [liveTxCount, setLiveTxCount] = useState(0);
   const [pastShifts, setPastShifts] = useState<Shift[]>([]);
   const [allOpenShifts, setAllOpenShifts] = useState<Shift[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [liveSoldItems, setLiveSoldItems] = useState<{ productName: string; sku: string; qty: number; totalRevenue: number }[]>([]);
   const [printedShiftItems, setPrintedShiftItems] = useState<{ productName: string; sku: string; qty: number; totalRevenue: number }[]>([]);
+  const [printedShiftOnlineSales, setPrintedShiftOnlineSales] = useState(0);
+  const [printedShiftOnlineCount, setPrintedShiftOnlineCount] = useState(0);
 
   // Automatically load all items sold in the selected shift for printing & inspection
   useEffect(() => {
     if (!printedShift) {
       setPrintedShiftItems([]);
+      setPrintedShiftOnlineSales(0);
+      setPrintedShiftOnlineCount(0);
       return;
     }
     Promise.all([
@@ -65,6 +71,18 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
         const t = new Date(o.timestamp).getTime();
         return t >= start && t <= end;
       });
+
+      let shiftOnlineSales = 0;
+      let shiftOnlineCount = 0;
+      shiftOrders.forEach(o => {
+        const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+        if (isOnline) {
+          shiftOnlineSales += (o.netTotal || 0);
+          shiftOnlineCount += 1;
+        }
+      });
+      setPrintedShiftOnlineSales(shiftOnlineSales);
+      setPrintedShiftOnlineCount(shiftOnlineCount);
 
       const shiftExchanges = allExchanges.filter(ex => {
         if (ex.shiftId && ex.shiftId === printedShift.id) return true;
@@ -136,16 +154,24 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
       const orders = await db.orders.where('shiftId').equals(shift.id).toArray();
       let cash = 0;
       let promptpay = 0;
+      let onlineSales = 0;
+      let onlineCount = 0;
       let count = 0;
 
       const itemMap = new Map<string, { productName: string; sku: string; qty: number; totalRevenue: number }>();
       orders.forEach(o => {
         if (o.status === 'COMPLETED') {
           count++;
-          o.payments.forEach(p => {
-            if (p.method === 'CASH') cash += p.amount;
-            if (p.method === 'PROMPTPAY') promptpay += p.amount;
-          });
+          const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+          if (isOnline) {
+            onlineSales += (o.netTotal || 0);
+            onlineCount++;
+          } else {
+            o.payments.forEach(p => {
+              if (p.method === 'CASH') cash += p.amount;
+              if (p.method === 'PROMPTPAY') promptpay += p.amount;
+            });
+          }
           o.items.forEach(it => {
             const key = it.variantId || it.sku || it.productName;
             const prev = itemMap.get(key) || { productName: it.productName, sku: it.sku, qty: 0, totalRevenue: 0 };
@@ -192,10 +218,14 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
 
       setLiveCashSales(Math.max(0, cash));
       setLivePromptPaySales(Math.max(0, promptpay));
+      setLiveOnlineSales(onlineSales);
+      setLiveOnlineCount(onlineCount);
       setLiveTxCount(count + shiftExchanges.length);
       setLiveSoldItems(Array.from(itemMap.values()).filter(it => it.qty > 0));
     } else {
       setLiveSoldItems([]);
+      setLiveOnlineSales(0);
+      setLiveOnlineCount(0);
     }
   };
 
@@ -538,6 +568,25 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
             </div>
           </div>
 
+          {liveOnlineCount > 0 && (
+            <div className="mt-4 p-3.5 bg-indigo-50 border border-indigo-200 rounded-2xl flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <span className="text-xl">📦</span>
+                <div>
+                  <span className="text-xs font-bold text-indigo-900">
+                    มียอดขายออนไลน์จัดส่งในกะนี้: {liveOnlineCount} ออเดอร์ (ยอดรวม ฿{liveOnlineSales.toLocaleString()})
+                  </span>
+                  <p className="text-[10px] text-indigo-700 mt-0.5">
+                    *ตัดสต็อกหน้าร้านแล้ว • บันทึกเข้าลูกหนี้การค้าแพลตฟอร์ม (AR) • ไม่คิดรวมในเงินสดลิ้นชักหน้าร้าน เพื่อไม่ให้เงินกะขาด
+                  </p>
+                </div>
+              </div>
+              <span className="px-2.5 py-1 bg-indigo-100 text-indigo-800 rounded-lg text-xs font-mono font-bold">
+                ฿{liveOnlineSales.toLocaleString()}
+              </span>
+            </div>
+          )}
+
           <div className="mt-4 p-4 bg-amber-50 rounded-2xl border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <span className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
@@ -843,9 +892,20 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
               <span>฿{(printedShift.totalPromptPaySales || 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between font-bold">
-              <span>ยอดขายรวมกะนี้:</span>
+              <span>ยอดขายหน้าร้านรวมกะนี้:</span>
               <span>฿{((printedShift.totalCashSales || 0) + (printedShift.totalPromptPaySales || 0)).toLocaleString()}</span>
             </div>
+            {((printedShiftOnlineSales || liveOnlineSales) > 0) && (
+              <div className="pt-1 mt-1 border-t border-dotted border-slate-300">
+                <div className="flex justify-between text-indigo-700">
+                  <span>ยอดจัดส่งออนไลน์ (ตัดสต็อก):</span>
+                  <span>฿{(printedShiftOnlineSales || liveOnlineSales).toLocaleString()} ({(printedShiftOnlineCount || liveOnlineCount)} ออเดอร์)</span>
+                </div>
+                <div className="text-[9px] text-slate-500 italic">
+                  *ยอดออนไลน์ตัดสต็อกหน้าร้านแล้ว เงินเข้าบัญชีแพลตฟอร์ม ไม่รวมในเงินส่งมอบกะ
+                </div>
+              </div>
+            )}
 
             {/* Itemized list of products sold in this shift */}
             {(printedShiftItems.length > 0 ? printedShiftItems : liveSoldItems).length > 0 && (

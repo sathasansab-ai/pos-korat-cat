@@ -367,6 +367,8 @@ class CloudSyncService {
             await db.orders.put(localOrder);
           }
         }
+      } else {
+        this.handleResponseError(oRes.status);
       }
 
       // 7. Auto Push Local Unsynced Orders to Cloud (ป้องกันออเดอร์ที่สร้างในเครื่องไม่ยอมขึ้น Cloud)
@@ -379,6 +381,13 @@ class CloudSyncService {
         }
       } catch (syncErr) {
         console.warn('Silent local order push warning:', syncErr);
+      }
+
+      if (this.isQuotaBlocked) {
+        return {
+          success: false,
+          summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) ไม่สามารถดึงยอดขายใหม่จาก Cloud ได้ ข้อมูลทั้งหมดถูกบันทึกไว้อย่างปลอดภัยในเครื่องหน้าร้าน (แนะนำให้ดูรายงานที่เครื่องหน้าร้าน หรือดาวน์โหลดไฟล์ Backup JSON)'
+        };
       }
 
       return { success: true, summary: 'ดึงข้อมูลล่าสุดจาก Cloud อัปเดตลงเครื่องสำเร็จ (สต็อก, กะ, บิล, ใบโอน, สั่งผลิต, สไลด์ภาพจอ 2)' };
