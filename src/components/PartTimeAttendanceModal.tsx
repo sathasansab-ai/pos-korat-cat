@@ -36,7 +36,8 @@ import type {
   PartTimeAttendance, 
   UserAccount, 
   Shift, 
-  StoreSettings 
+  StoreSettings,
+  StaffEmploymentType 
 } from '../types';
 import { DualMonitorSync } from '../services/dualMonitorSync';
 import { SoundEffects } from '../services/soundEffects';
@@ -114,9 +115,11 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
   const [staffFormName, setStaffFormName] = useState('');
   const [staffFormNickname, setStaffFormNickname] = useState('');
   const [staffFormPhone, setStaffFormPhone] = useState('');
+  const [staffFormEmploymentType, setStaffFormEmploymentType] = useState<StaffEmploymentType>('FULL_TIME');
   const [staffFormHourlyRate, setStaffFormHourlyRate] = useState('40');
   const [staffFormPin, setStaffFormPin] = useState('');
   const [staffFormNotes, setStaffFormNotes] = useState('');
+  const [payrollStaffTypeFilter, setPayrollStaffTypeFilter] = useState<'ALL' | 'FULL_TIME' | 'PART_TIME'>('ALL');
 
   // Manual Attendance Record Modal State
   const [isManualRecordOpen, setIsManualRecordOpen] = useState(false);
@@ -253,6 +256,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
       id: `pt-att-${Date.now()}`,
       staffId: staff.id,
       staffName: staff.name,
+      employmentType: staff.employmentType || 'FULL_TIME',
       date: dateStr,
       checkInTime: now.toISOString(),
       hourlyRate: staff.hourlyRate || 40,
@@ -481,6 +485,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
         name: staffFormName.trim(),
         nickname: staffFormNickname.trim() || undefined,
         phone: staffFormPhone.trim() || '-',
+        employmentType: staffFormEmploymentType,
         hourlyRate: rate,
         pin: staffFormPin.trim() || undefined,
         notes: staffFormNotes.trim() || undefined
@@ -491,6 +496,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
         name: staffFormName.trim(),
         nickname: staffFormNickname.trim() || undefined,
         phone: staffFormPhone.trim() || '-',
+        employmentType: staffFormEmploymentType,
         hourlyRate: rate,
         pin: staffFormPin.trim() || undefined,
         isActive: true,
@@ -573,6 +579,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
       id: `pt-att-${Date.now()}`,
       staffId: staff.id,
       staffName: staff.name,
+      employmentType: staff.employmentType || 'FULL_TIME',
       date: manualDate,
       checkInTime: inTime.toISOString(),
       checkOutTime: outTime.toISOString(),
@@ -777,14 +784,14 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-black text-white">
-                  ระบบลงเวลา & คำนวณค่าจ้างพนักงานพาร์ทไทม์
+                  ระบบลงเวลาทำงาน & คำนวณค่าจ้างพนักงาน
                 </h2>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-500/40 font-bold">
                   อัตรา ฿40/ชม.
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                KORAT CAT x เรือนโคราชเฉลิมวัฒนา &bull; แยกสถิติชัดเจนจากพนักงานประจำตามกะ
+                KORAT CAT x เรือนโคราชเฉลิมวัฒนา &bull; รองรับทั้งพนักงานประจำ (คนเปิดกะ / คนมาเสริม) และพนักงานพาร์ทไทม์
               </p>
             </div>
           </div>
@@ -981,6 +988,13 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
                                   {staff.nickname && (
                                     <span className="text-xs text-amber-300">({staff.nickname})</span>
                                   )}
+                                  <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${
+                                    (staff.employmentType || 'FULL_TIME') === 'FULL_TIME'
+                                      ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                                      : 'bg-teal-500/20 text-teal-300 border-teal-500/40'
+                                  }`}>
+                                    {(staff.employmentType || 'FULL_TIME') === 'FULL_TIME' ? '👔 ประจำ' : '⏱️ พาร์ทไทม์'}
+                                  </span>
                                   <span className="text-[10px] font-mono text-teal-300 bg-teal-500/10 px-1.5 py-0.2 rounded border border-teal-500/30">
                                     ฿{staff.hourlyRate || 40}/ชม.
                                   </span>
@@ -1207,12 +1221,55 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
 
               {/* Staff Payroll Table */}
               <div className="bg-slate-950/60 border border-slate-800 rounded-3xl overflow-hidden shadow-sm">
-                <div className="p-4 border-b border-slate-800 flex items-center justify-between">
-                  <div>
-                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                <div className="p-4 border-b border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-sm font-bold text-white flex items-center gap-2 mr-2">
                       <Coins className="w-4 h-4 text-teal-400" />
                       <span>สรุปเงินค่าจ้างรายบุคคล ({periodLabel})</span>
                     </h4>
+
+                    {/* Filter by Employment Type */}
+                    <div className="flex items-center bg-slate-900 rounded-xl p-1 border border-slate-800 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setPayrollStaffTypeFilter('ALL')}
+                        className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                          payrollStaffTypeFilter === 'ALL'
+                            ? 'bg-teal-500 text-slate-950 shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        ทั้งหมด ({staffPayrollSummary.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPayrollStaffTypeFilter('FULL_TIME')}
+                        className={`px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1 ${
+                          payrollStaffTypeFilter === 'FULL_TIME'
+                            ? 'bg-indigo-600 text-white shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span>👔 ประจำ</span>
+                        <span className="text-[10px] opacity-80">
+                          ({staffPayrollSummary.filter(i => (i.staff.employmentType || 'FULL_TIME') === 'FULL_TIME').length})
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPayrollStaffTypeFilter('PART_TIME')}
+                        className={`px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1 ${
+                          payrollStaffTypeFilter === 'PART_TIME'
+                            ? 'bg-teal-600 text-white shadow'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <span>⏱️ พาร์ทไทม์</span>
+                        <span className="text-[10px] opacity-80">
+                          ({staffPayrollSummary.filter(i => i.staff.employmentType === 'PART_TIME').length})
+                        </span>
+                      </button>
+                    </div>
                   </div>
 
                   <button
@@ -1239,17 +1296,34 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 font-sans">
-                      {staffPayrollSummary.length === 0 ? (
+                      {staffPayrollSummary.filter(item => {
+                        if (payrollStaffTypeFilter === 'FULL_TIME') return (item.staff.employmentType || 'FULL_TIME') === 'FULL_TIME';
+                        if (payrollStaffTypeFilter === 'PART_TIME') return item.staff.employmentType === 'PART_TIME';
+                        return true;
+                      }).length === 0 ? (
                         <tr>
                           <td colSpan={7} className="py-8 text-center text-slate-500">
                             ไม่พบข้อมูลการลงเวลาในรอบ {periodLabel}
                           </td>
                         </tr>
                       ) : (
-                        staffPayrollSummary.map(item => (
+                        staffPayrollSummary.filter(item => {
+                          if (payrollStaffTypeFilter === 'FULL_TIME') return (item.staff.employmentType || 'FULL_TIME') === 'FULL_TIME';
+                          if (payrollStaffTypeFilter === 'PART_TIME') return item.staff.employmentType === 'PART_TIME';
+                          return true;
+                        }).map(item => (
                           <tr key={item.staff.id} className="hover:bg-slate-900/50 transition">
                             <td className="py-3 px-4">
-                              <div className="font-bold text-white">{item.staff.name}</div>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="font-bold text-white">{item.staff.name}</span>
+                                <span className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded border ${
+                                  (item.staff.employmentType || 'FULL_TIME') === 'FULL_TIME'
+                                    ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                                    : 'bg-teal-500/20 text-teal-300 border-teal-500/40'
+                                }`}>
+                                  {(item.staff.employmentType || 'FULL_TIME') === 'FULL_TIME' ? '👔 ประจำ' : '⏱️ พาร์ทไทม์'}
+                                </span>
+                              </div>
                               {item.staff.nickname && (
                                 <div className="text-[11px] text-amber-400 font-medium">ชื่อเล่น: {item.staff.nickname}</div>
                               )}
@@ -1337,6 +1411,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
                         setStaffFormName('');
                         setStaffFormNickname('');
                         setStaffFormPhone('');
+                        setStaffFormEmploymentType('FULL_TIME');
                         setStaffFormHourlyRate('40');
                         setStaffFormPin('');
                         setStaffFormNotes('');
@@ -1393,11 +1468,20 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
                           <p className="text-xs text-slate-400 mt-0.5 font-mono">โทร: {staff.phone}</p>
                         </div>
 
-                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          staff.isActive ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-500'
-                        }`}>
-                          {staff.isActive ? 'เปิดใช้งาน' : 'พักงาน'}
-                        </span>
+                        <div className="flex items-center gap-1 flex-wrap justify-end">
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
+                            (staff.employmentType || 'FULL_TIME') === 'FULL_TIME'
+                              ? 'bg-indigo-500/20 text-indigo-300 border-indigo-500/40'
+                              : 'bg-teal-500/20 text-teal-300 border-teal-500/40'
+                          }`}>
+                            {(staff.employmentType || 'FULL_TIME') === 'FULL_TIME' ? '👔 ประจำ' : '⏱️ พาร์ทไทม์'}
+                          </span>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                            staff.isActive ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30' : 'bg-slate-800 text-slate-500'
+                          }`}>
+                            {staff.isActive ? 'เปิดใช้งาน' : 'พักงาน'}
+                          </span>
+                        </div>
                       </div>
 
                       <div className="mt-3 pt-3 border-t border-slate-800/80 flex items-center justify-between text-xs">
@@ -1437,6 +1521,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
                               setStaffFormName(staff.name);
                               setStaffFormNickname(staff.nickname || '');
                               setStaffFormPhone(staff.phone);
+                              setStaffFormEmploymentType(staff.employmentType || 'FULL_TIME');
                               setStaffFormHourlyRate(staff.hourlyRate?.toString() || '40');
                               setStaffFormPin(staff.pin || '');
                               setStaffFormNotes(staff.notes || '');
@@ -1500,7 +1585,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
             <div className="flex items-center justify-between pb-3 border-b border-slate-800">
               <h4 className="text-base font-bold text-white flex items-center gap-2">
                 <ShieldCheck className="w-4 h-4 text-teal-400" />
-                <span>{editingStaff ? 'แก้ไขข้อมูลพนักงานพาร์ทไทม์' : 'เพิ่มพนักงานพาร์ทไทม์ใหม่'}</span>
+                <span>{editingStaff ? 'แก้ไขข้อมูลพนักงาน' : 'เพิ่มพนักงานใหม่'}</span>
               </h4>
               <button
                 type="button"
@@ -1513,13 +1598,41 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
 
             <form onSubmit={handleSaveStaff} className="space-y-3.5 text-xs">
               <div>
+                <label className="block text-slate-300 font-semibold mb-1.5">ประเภทการจ้างงาน *</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setStaffFormEmploymentType('FULL_TIME')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      staffFormEmploymentType === 'FULL_TIME'
+                        ? 'bg-indigo-600 text-white border-indigo-500 shadow-sm'
+                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <span>👔</span> พนักงานประจำ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStaffFormEmploymentType('PART_TIME')}
+                    className={`py-2 px-3 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                      staffFormEmploymentType === 'PART_TIME'
+                        ? 'bg-teal-600 text-white border-teal-500 shadow-sm'
+                        : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
+                    }`}
+                  >
+                    <span>⏱️</span> พนักงานพาร์ทไทม์
+                  </button>
+                </div>
+              </div>
+
+              <div>
                 <label className="block text-slate-300 font-semibold mb-1">ชื่อ-นามสกุล *</label>
                 <input
                   type="text"
                   required
                   value={staffFormName}
                   onChange={(e) => setStaffFormName(e.target.value)}
-                  placeholder="เช่น น้องบี ศรีนคร"
+                  placeholder="เช่น น้องแป้ง, น้องบี"
                   className="w-full px-3 py-2 bg-slate-800 border border-slate-700 rounded-xl text-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
               </div>
@@ -2012,7 +2125,7 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
                   {settings?.address || 'ถนนจอมพล ต.ในเมือง อ.เมือง จ.นครราชสีมา 30000'} &bull; โทร: {settings?.phone || '044-123456'}
                 </p>
                 <div className="text-sm font-black text-teal-800 mt-2 uppercase">
-                  ใบสรุปรายงานและคำนวณค่าจ้างพนักงานพาร์ทไทม์ (Store Payroll Summary)
+                  ใบสรุปรายงานเวลาทำงานและค่าจ้างพนักงาน (Store Staff Attendance & Payroll Summary)
                 </div>
                 <div className="inline-block px-3 py-0.5 mt-1 rounded bg-teal-50 border border-teal-200 text-teal-900 text-[11px] font-bold">
                   รอบการคำนวณ: {periodLabel}
@@ -2072,6 +2185,9 @@ export const PartTimeAttendanceModal: React.FC<PartTimeAttendanceModalProps> = (
                           {item.staff.nickname && (
                             <span className="text-teal-700 text-[11px] ml-1">({item.staff.nickname})</span>
                           )}
+                          <span className="text-[10px] text-slate-500 block font-normal">
+                            {(item.staff.employmentType || 'FULL_TIME') === 'FULL_TIME' ? '[พนักงานประจำ]' : '[พนักงานพาร์ทไทม์]'}
+                          </span>
                         </td>
                         <td className="border border-slate-300 py-1.5 px-2 text-center font-mono text-slate-600">{item.staff.phone || '-'}</td>
                         <td className="border border-slate-300 py-1.5 px-2 text-center font-mono">฿{item.staff.hourlyRate || 40}</td>

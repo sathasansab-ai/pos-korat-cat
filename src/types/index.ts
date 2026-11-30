@@ -10,11 +10,14 @@ export interface UserAccount {
   isActive?: boolean;
 }
 
+export type StaffEmploymentType = 'FULL_TIME' | 'PART_TIME';
+
 export interface PartTimeStaff {
   id: string;
   name: string;
   nickname?: string;
   phone: string;
+  employmentType?: StaffEmploymentType; // 'FULL_TIME' = พนักงานประจำ, 'PART_TIME' = พนักงานพาร์ทไทม์
   hourlyRate: number; // อัตราค่าจ้างเริ่มต้น เช่น 40 บาท/ชม.
   pin?: string; // รหัส PIN 4 หลักสำหรับยืนยันตน
   isActive: boolean;
@@ -28,6 +31,7 @@ export interface PartTimeAttendance {
   id: string;
   staffId: string;
   staffName: string;
+  employmentType?: StaffEmploymentType;
   date: string; // YYYY-MM-DD
   checkInTime: string; // ISO string
   checkOutTime?: string; // ISO string

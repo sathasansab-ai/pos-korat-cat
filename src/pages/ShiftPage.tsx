@@ -397,10 +397,10 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
             type="button"
             onClick={() => setIsPartTimeModalOpen(true)}
             className="px-3.5 py-1.5 bg-gradient-to-r from-teal-600 to-emerald-600 hover:from-teal-700 hover:to-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition"
-            title="จัดการเวลาเข้า-ออกงานและสรุปค่าจ้างพนักงานพาร์ทไทม์ (฿40/ชม.)"
+            title="จัดการเวลาเข้า-ออกงานและสรุปค่าจ้างพนักงาน (พนักงานประจำ + พาร์ทไทม์ ฿40/ชม.)"
           >
             <Clock className="w-3.5 h-3.5 text-teal-200" />
-            <span>ลงเวลา & ค่าจ้างพาร์ทไทม์</span>
+            <span>⏰ บันทึกเวลา & ค่าจ้างพนักงาน</span>
           </button>
 
           {currentShift && (

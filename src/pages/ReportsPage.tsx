@@ -2095,9 +2095,9 @@ export const ReportsPage: React.FC = () => {
           <button
             onClick={() => setIsPartTimeModalOpen(true)}
             className="px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 active:scale-95 duration-150 bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200"
-            title="เปิดระบบลงเวลาและคิดเงินค่าจ้างพนักงานพาร์ทไทม์ (฿40/ชม.)"
+            title="เปิดระบบลงเวลาและคิดเงินค่าจ้างพนักงาน (พนักงานประจำ + พาร์ทไทม์ ฿40/ชม.)"
           >
-            <span>⏰ ค่าจ้างพาร์ทไทม์ (฿40/ชม.)</span>
+            <span>⏰ บันทึกเวลา & ค่าจ้างพนักงาน</span>
           </button>
           <button
             onClick={() => setReportTab('DAILY')}
