@@ -427,11 +427,11 @@ export interface CustomMadeOrder {
   itemDescription: string; // รายละเอียดงานสั่งทำ เช่น ปักลาย, สกรีน DTF, งานโหล
   qty: number;
   totalPrice: number;
-  paymentType?: 'FULL' | 'DEPOSIT'; // ชำระเต็มจำนวน หรือ มัดจำ
-  depositAmount: number; // เงินมัดจำ (ถ้าจ่ายเต็ม = totalPrice)
+  paymentType?: 'FULL' | 'DEPOSIT' | 'HOLD'; // ชำระเต็มจำนวน, มัดจำ, หรือ พักไว้ก่อน/รอราคา
+  depositAmount: number; // เงินมัดจำ (ถ้าจ่ายเต็ม = totalPrice, ถ้า Hold = 0)
   balanceDue: number; // ยอดค้างชำระ (ถ้าจ่ายเต็ม = 0)
   depositPaymentMethod: 'CASH' | 'PROMPTPAY';
-  status: 'PENDING_PRODUCTION' | 'IN_PRODUCTION' | 'READY_FOR_PICKUP' | 'COMPLETED' | 'CANCELLED';
+  status: 'HOLD' | 'PENDING_PRODUCTION' | 'IN_PRODUCTION' | 'READY_FOR_PICKUP' | 'COMPLETED' | 'CANCELLED';
   finalPaymentMethod?: 'CASH' | 'PROMPTPAY';
   finalPaidAmount?: number;
   finalPaidAt?: string;

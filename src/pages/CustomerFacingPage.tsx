@@ -18,7 +18,8 @@ import {
   Star,
   Image as ImageIcon,
   Maximize2,
-  Minimize2
+  Minimize2,
+  Clock
 } from 'lucide-react';
 import { DualMonitorSync, type CustomerDisplayState } from '../services/dualMonitorSync';
 import { db } from '../db';
@@ -350,7 +351,11 @@ export const CustomerFacingPage: React.FC = () => {
             <div className="flex items-center gap-1.5 sm:gap-2 bg-amber-500/20 text-amber-300 border border-amber-500/40 px-3 py-1.5 sm:px-5 sm:py-2.5 rounded-2xl text-xs sm:text-sm font-bold shadow-lg">
               <Scissors className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 animate-pulse" />
               <span>
-                {displayState.customOrderPayment.status === 'DEPOSIT_PAID' ? 'ชำระมัดจำเรียบร้อย' : 'สั่งตัดพิเศษ (มัดจำ 50%)'}
+                {displayState.customOrderPayment.status === 'HOLD'
+                  ? 'บันทึกวัดตัว (รอสรุปราคา)'
+                  : displayState.customOrderPayment.status === 'DEPOSIT_PAID'
+                  ? 'ชำระมัดจำเรียบร้อย'
+                  : 'สั่งตัดพิเศษ'}
               </span>
             </div>
           ) : displayState.isCheckoutStep ? (
@@ -589,24 +594,58 @@ export const CustomerFacingPage: React.FC = () => {
                 <div className="space-y-1.5 text-xs px-1">
                   <div className="flex justify-between text-slate-400">
                     <span>ยอดราคาผลิตรวมทั้งสิ้น:</span>
-                    <span className="font-mono font-bold text-slate-200">฿{displayState.customOrderPayment.totalAmount.toLocaleString()}</span>
-                  </div>
-                  <div className="flex justify-between text-rose-400 font-bold">
-                    <span>ยอดค้างชำระคงเหลือ (วันนัดรับสินค้า):</span>
-                    <span className="font-mono">฿{displayState.customOrderPayment.balanceDue.toLocaleString()}</span>
-                  </div>
-                  <div className="border-t border-slate-700/60 pt-2 flex justify-between items-baseline">
-                    <span className="font-bold text-slate-200 text-sm">ยอดเงินมัดจำ (Deposit 50%):</span>
-                    <span className={`text-2xl sm:text-3xl font-black font-mono ${themeStyles.totalText}`}>
-                      ฿{displayState.customOrderPayment.depositAmount.toLocaleString()}
+                    <span className="font-mono font-bold text-slate-200">
+                      {displayState.customOrderPayment.totalAmount > 0
+                        ? `฿${displayState.customOrderPayment.totalAmount.toLocaleString()}`
+                        : 'รอสรุปราคา'}
                     </span>
                   </div>
+                  {displayState.customOrderPayment.status === 'HOLD' ? (
+                    <div className="border-t border-slate-700/60 pt-2 flex justify-between items-baseline">
+                      <span className="font-bold text-indigo-300 text-sm">สถานะการชำระเงิน:</span>
+                      <span className="text-lg sm:text-xl font-black text-indigo-300">
+                        พักบิลไว้ก่อน (ยังไม่คิดเงิน)
+                      </span>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex justify-between text-rose-400 font-bold">
+                        <span>ยอดค้างชำระคงเหลือ (วันนัดรับสินค้า):</span>
+                        <span className="font-mono">฿{displayState.customOrderPayment.balanceDue.toLocaleString()}</span>
+                      </div>
+                      <div className="border-t border-slate-700/60 pt-2 flex justify-between items-baseline">
+                        <span className="font-bold text-slate-200 text-sm">
+                          {displayState.customOrderPayment.balanceDue === 0
+                            ? 'ยอดชำระเต็มจำนวน (100%):'
+                            : 'ยอดเงินที่ชำระครั้งนี้:'}
+                        </span>
+                        <span className={`text-2xl sm:text-3xl font-black font-mono ${themeStyles.totalText}`}>
+                          ฿{displayState.customOrderPayment.depositAmount.toLocaleString()}
+                        </span>
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 
-              {/* Right Column: Dynamic PromptPay QR or Deposit Paid Badge */}
+              {/* Right Column: Dynamic PromptPay QR or Deposit Paid / Hold Badge */}
               <div className="lg:col-span-5 flex flex-col items-center justify-center">
-                {displayState.customOrderPayment.status === 'DEPOSIT_PAID' ? (
+                {displayState.customOrderPayment.status === 'HOLD' ? (
+                  <div className="w-full p-6 rounded-3xl bg-indigo-500/10 border-2 border-indigo-400/40 text-center space-y-3 shadow-xl">
+                    <div className="w-16 h-16 rounded-full bg-indigo-500/20 text-indigo-300 border border-indigo-400/50 flex items-center justify-center mx-auto shadow-md">
+                      <Clock className="w-8 h-8" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-black text-indigo-300">
+                        บันทึกข้อมูลวัดตัวไว้เรียบร้อยแล้ว
+                      </h3>
+                      <p className="text-xs text-slate-300 mt-1 leading-relaxed">
+                        อยู่ระหว่างรอสรุปราคา / ยืนยันรายการ<br />
+                        ยังไม่มีการเรียกเก็บเงินในขั้นตอนนี้
+                      </p>
+                    </div>
+                  </div>
+                ) : displayState.customOrderPayment.status === 'DEPOSIT_PAID' ? (
                   <div className="w-full p-6 rounded-3xl bg-emerald-500/10 border-2 border-emerald-500/40 text-center space-y-3 shadow-xl">
                     <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/50 flex items-center justify-center mx-auto shadow-md">
                       <CheckCircle2 className="w-8 h-8" />

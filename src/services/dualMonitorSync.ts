@@ -53,7 +53,7 @@ export interface CustomerDisplayState {
     qrImageUrl?: string;
     promptPayId?: string;
     paymentMethod?: 'PROMPTPAY' | 'CASH';
-    status?: 'PENDING_DEPOSIT' | 'DEPOSIT_PAID';
+    status?: 'PENDING_DEPOSIT' | 'DEPOSIT_PAID' | 'HOLD';
   } | null;
 
   // Part-Time Staff QR Check-In Showcase (ส่ง QR สแกนเข้างานขึ้นหน้าจอที่ 2)

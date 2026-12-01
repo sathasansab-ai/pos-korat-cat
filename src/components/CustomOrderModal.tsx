@@ -24,7 +24,8 @@ import {
   Trash2,
   Camera,
   CreditCard,
-  Banknote
+  Banknote,
+  Clock
 } from 'lucide-react';
 import { db } from '../db';
 import type { 
@@ -169,8 +170,8 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
   const [qty, setQty] = useState(1);
   const [totalPrice, setTotalPrice] = useState(3500);
 
-  // Payment Type: Full (100%) vs Deposit
-  const [paymentType, setPaymentType] = useState<'FULL' | 'DEPOSIT'>('DEPOSIT');
+  // Payment Type: Full (100%) vs Deposit vs Hold (พักไว้/รอราคา)
+  const [paymentType, setPaymentType] = useState<'FULL' | 'DEPOSIT' | 'HOLD'>('DEPOSIT');
   const [depositAmount, setDepositAmount] = useState(1750); // 50% default
   const [paymentMethod, setPaymentMethod] = useState<'PROMPTPAY' | 'CASH'>('PROMPTPAY');
   const [deliveryMethod, setDeliveryMethod] = useState<'PICKUP_SHOP' | 'SHIPPING_ADDRESS'>('PICKUP_SHOP');
@@ -402,10 +403,10 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
         depositAmount: depositAmount,
         balanceDue: Math.max(0, totalPrice - depositAmount),
         dueDate: dueDate,
-        qrImageUrl: qrImageUrl,
+        qrImageUrl: paymentType === 'HOLD' ? '' : qrImageUrl,
         promptPayId: settings?.promptPayId,
         paymentMethod: paymentMethod,
-        status: viewState === 'SUCCESS_VIEW' ? 'DEPOSIT_PAID' : 'PENDING_DEPOSIT'
+        status: paymentType === 'HOLD' ? 'HOLD' : (viewState === 'SUCCESS_VIEW' ? 'DEPOSIT_PAID' : 'PENDING_DEPOSIT')
       }
     });
   }, [
@@ -421,6 +422,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     qrImageUrl,
     settings,
     paymentMethod,
+    paymentType,
     viewState,
     savedOrder
   ]);
@@ -453,20 +455,31 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
 
   const handlePriceChange = (val: number) => {
     setTotalPrice(val);
-    if (paymentType === 'FULL') {
+    if (paymentType === 'HOLD') {
+      setDepositAmount(0);
+    } else if (paymentType === 'FULL') {
       setDepositAmount(val);
     } else {
       setDepositAmount(Math.round(val / 2));
     }
   };
 
-  const handlePaymentTypeToggle = (type: 'FULL' | 'DEPOSIT') => {
+  const handlePaymentTypeToggle = (type: 'FULL' | 'DEPOSIT' | 'HOLD') => {
     setPaymentType(type);
-    if (type === 'FULL') {
+    if (type === 'HOLD') {
+      setDepositAmount(0);
+    } else if (type === 'FULL') {
       setDepositAmount(totalPrice);
     } else {
       setDepositAmount(Math.round(totalPrice / 2));
     }
+  };
+
+  const handleResetPricesToZeroForHold = () => {
+    setOrderItems(prev => prev.map(it => ({ ...it, unitPrice: 0, lineTotal: 0 })));
+    setTeamMembers(prev => prev.map(m => ({ ...m, unitPrice: 0, lineTotal: 0 })));
+    setTotalPrice(0);
+    setDepositAmount(0);
   };
 
   // Multi-item custom order helpers
@@ -507,7 +520,9 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     setActiveItemIndex(nextItems.length - 1);
     const newTotal = nextItems.reduce((acc, it) => acc + (it.lineTotal || (it.qty * it.unitPrice)), 0);
     setTotalPrice(newTotal);
-    if (paymentType === 'FULL') {
+    if (paymentType === 'HOLD') {
+      setDepositAmount(0);
+    } else if (paymentType === 'FULL') {
       setDepositAmount(newTotal);
     } else {
       setDepositAmount(Math.round(newTotal / 2));
@@ -524,7 +539,9 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     setActiveItemIndex(Math.max(0, index - 1));
     const newTotal = nextItems.reduce((acc, it) => acc + (it.lineTotal || (it.qty * it.unitPrice)), 0);
     setTotalPrice(newTotal);
-    if (paymentType === 'FULL') {
+    if (paymentType === 'HOLD') {
+      setDepositAmount(0);
+    } else if (paymentType === 'FULL') {
       setDepositAmount(newTotal);
     } else {
       setDepositAmount(Math.round(newTotal / 2));
@@ -548,7 +565,9 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
       };
       const newTotal = next.reduce((acc, it) => acc + (it.lineTotal || (it.qty * it.unitPrice)), 0);
       setTotalPrice(newTotal);
-      if (paymentType === 'FULL') {
+      if (paymentType === 'HOLD') {
+        setDepositAmount(0);
+      } else if (paymentType === 'FULL') {
         setDepositAmount(newTotal);
       } else {
         setDepositAmount(Math.round(newTotal / 2));
@@ -602,7 +621,9 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     setTeamMembers(nextList);
     const newTotal = nextList.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
     setTotalPrice(newTotal);
-    if (paymentType === 'FULL') {
+    if (paymentType === 'HOLD') {
+      setDepositAmount(0);
+    } else if (paymentType === 'FULL') {
       setDepositAmount(newTotal);
     } else {
       setDepositAmount(Math.round(newTotal / 2));
@@ -618,7 +639,9 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     setTeamMembers(nextList);
     const newTotal = nextList.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
     setTotalPrice(newTotal);
-    if (paymentType === 'FULL') {
+    if (paymentType === 'HOLD') {
+      setDepositAmount(0);
+    } else if (paymentType === 'FULL') {
       setDepositAmount(newTotal);
     } else {
       setDepositAmount(Math.round(newTotal / 2));
@@ -642,7 +665,9 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
       };
       const newTotal = next.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
       setTotalPrice(newTotal);
-      if (paymentType === 'FULL') {
+      if (paymentType === 'HOLD') {
+        setDepositAmount(0);
+      } else if (paymentType === 'FULL') {
         setDepositAmount(newTotal);
       } else {
         setDepositAmount(Math.round(newTotal / 2));
@@ -682,21 +707,29 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
 
   const handleSaveOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeShift) {
-      alert('⚠️ ไม่สามารถบันทึกงานสั่งผลิตหรือรับเงินมัดจำได้!\nเนื่องจาก "ยังไม่ได้เปิดกะทำงาน"\n\nกรุณาไปที่เมนู "กะพนักงาน" เพื่อเปิดกะรับเงินก่อนครับ');
+    const isHoldOrder = paymentType === 'HOLD';
+
+    if (!isHoldOrder && !activeShift) {
+      alert('⚠️ ไม่สามารถรับเงินมัดจำหรือรับชำระเต็มจำนวนได้!\nเนื่องจาก "ยังไม่ได้เปิดกะทำงาน"\n\nกรุณาไปที่เมนู "กะพนักงาน" เพื่อเปิดกะรับเงินก่อนครับ (หรือเลือกโหมด "พักไว้ก่อน / รอราคา" เพื่อบันทึกข้อมูลวัดตัวไว้ก่อนได้)');
       onClose();
       if (onOpenShiftRequired) onOpenShiftRequired();
       return;
     }
 
-    if (!customerName.trim() || !customerPhone.trim() || totalPrice <= 0) {
-      alert('กรุณากรอกชื่อลูกค้า, เบอร์โทรศัพท์ และยอดเงินสั่งผลิต');
+    if (!customerName.trim() || !customerPhone.trim()) {
+      alert('กรุณากรอกชื่อลูกค้า และเบอร์โทรศัพท์ให้ครบถ้วน');
       return;
     }
 
-    const cashierId = currentUser?.id || activeShift.cashierId;
-    const cashierName = currentUser?.name || staffName || activeShift.cashierName;
-    const shiftId = activeShift.id;
+    if (!isHoldOrder && totalPrice <= 0) {
+      alert('กรุณาระบุยอดเงินสั่งผลิตให้มากกว่า 0 บาท (หรือเลือก "พักไว้ก่อน / รอราคา" หากยังไม่ทราบราคา)');
+      return;
+    }
+
+    const cashierId = currentUser?.id || activeShift?.cashierId || 'staff';
+    const cashierName = currentUser?.name || staffName || activeShift?.cashierName || 'พนักงาน';
+    const shiftId = activeShift?.id || '';
+    const branch = activeShift?.branch || 'SHOP';
 
     const orderNo = `CUST-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 900)}`;
     
@@ -720,12 +753,12 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
       }
       const teamTotalQty = teamMembers.reduce((sum, m) => sum + (m.qty || 1), 0);
       const teamTotalPrice = teamMembers.reduce((sum, m) => sum + (m.lineTotal || (m.qty * m.unitPrice)), 0);
-      if (teamTotalPrice <= 0) {
-        alert('ยอดสั่งผลิตรวมต้องมากกว่า 0 บาท');
+      if (!isHoldOrder && teamTotalPrice <= 0) {
+        alert('ยอดสั่งผลิตรวมต้องมากกว่า 0 บาท (หรือเลือก "พักไว้ก่อน / รอราคา" หากยังไม่ทราบราคา)');
         return;
       }
 
-      effectiveDeposit = paymentType === 'FULL' ? teamTotalPrice : depositAmount;
+      effectiveDeposit = isHoldOrder ? 0 : (paymentType === 'FULL' ? teamTotalPrice : depositAmount);
       balanceDue = Math.max(0, teamTotalPrice - effectiveDeposit);
 
       newOrder = {
@@ -733,7 +766,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
         orderNo,
         createdAt: new Date().toISOString(),
         staffName: cashierName,
-        branch: activeShift.branch || 'SHOP',
+        branch,
         customerId: selectedCustomerId,
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
@@ -748,7 +781,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
         depositAmount: effectiveDeposit,
         balanceDue,
         depositPaymentMethod: paymentMethod,
-        status: 'PENDING_PRODUCTION',
+        status: isHoldOrder ? 'HOLD' : 'PENDING_PRODUCTION',
         notes: notes.trim(),
         paymentType,
         orderType: 'TEAM',
@@ -756,7 +789,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
         teamMembers: teamMembers
       };
     } else {
-      effectiveDeposit = paymentType === 'FULL' ? totalPrice : depositAmount;
+      effectiveDeposit = isHoldOrder ? 0 : (paymentType === 'FULL' ? totalPrice : depositAmount);
       balanceDue = Math.max(0, totalPrice - effectiveDeposit);
 
       const primaryItem = orderItems[0] || {};
@@ -771,7 +804,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
         orderNo,
         createdAt: new Date().toISOString(),
         staffName: cashierName,
-        branch: activeShift.branch || 'SHOP',
+        branch,
         customerId: selectedCustomerId,
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
@@ -790,7 +823,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
         depositAmount: effectiveDeposit,
         balanceDue,
         depositPaymentMethod: paymentMethod,
-        status: 'PENDING_PRODUCTION',
+        status: isHoldOrder ? 'HOLD' : 'PENDING_PRODUCTION',
         notes: notes.trim(),
         items: orderItems,
         paymentType,
@@ -804,8 +837,8 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
     await db.customOrders.add(newOrder);
     CloudSync.pushCustomOrder(newOrder);
 
-    // 2. นำยอดเงินเข้ากะพนักงาน
-    if (effectiveDeposit > 0) {
+    // 2. นำยอดเงินเข้ากะพนักงาน (เฉพาะกรณีที่ไม่ได้ Hold และมีการรับชำระเงินจริง)
+    if (!isHoldOrder && effectiveDeposit > 0 && activeShift) {
       const isCash = paymentMethod === 'CASH';
       const updatedShift: Shift = {
         ...activeShift,
@@ -818,6 +851,46 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
       if (onShiftUpdated) onShiftUpdated();
 
       // 3. สร้างบิลขายลงใน db.orders
+      const billItems = newOrder.orderType === 'TEAM' && newOrder.teamMembers && newOrder.teamMembers.length > 0
+        ? newOrder.teamMembers.map((m, idx) => ({
+            variantId: `custom-team-${newOrder.id}-${idx}`,
+            productName: `[สั่งตัดทีม: ${newOrder.teamName}] ${m.name}`,
+            sku: `${newOrder.orderNo}-M${idx + 1}`,
+            barcode: newOrder.orderNo,
+            attributes: {
+              'ประเภท': 'สั่งตัดเป็นทีม',
+              'สมาชิก': m.name,
+              'หมายเหตุ': m.notes || '-'
+            },
+            qty: m.qty || 1,
+            unitPrice: paymentType === 'FULL'
+              ? (m.unitPrice || 0)
+              : (newOrder.totalPrice > 0 ? Math.round((((m.unitPrice || 0) * (m.qty || 1)) / newOrder.totalPrice) * effectiveDeposit) : 0),
+            costPrice: 0,
+            lineTotal: paymentType === 'FULL'
+              ? (m.lineTotal || (m.qty * m.unitPrice))
+              : (newOrder.totalPrice > 0 ? Math.round(((m.lineTotal || (m.qty * m.unitPrice)) / newOrder.totalPrice) * effectiveDeposit) : 0)
+          }))
+        : orderItems.map((it, idx) => ({
+            variantId: `custom-order-${newOrder.id}-${idx}`,
+            productName: `[สั่งตัด] ${it.itemDescription || 'รายการสั่งตัด'}${it.sizeMode === 'STANDARD' && it.standardSize ? ` (${it.standardSize})` : ''}`,
+            sku: `${newOrder.orderNo}-${idx + 1}`,
+            barcode: newOrder.orderNo,
+            attributes: {
+              'ประเภท': it.categoryType || 'SHIRT',
+              'ไซส์': it.sizeMode === 'STANDARD' ? (it.standardSize || 'M') : 'วัดตัวเฉพาะบุคคล',
+              'ผ้า': it.fabricType || '-'
+            },
+            qty: it.qty || 1,
+            unitPrice: paymentType === 'FULL'
+              ? it.unitPrice
+              : (totalPrice > 0 ? Math.round(((it.unitPrice * (it.qty || 1)) / totalPrice) * effectiveDeposit) : 0),
+            costPrice: 0,
+            lineTotal: paymentType === 'FULL'
+              ? it.lineTotal
+              : (totalPrice > 0 ? Math.round((it.lineTotal / totalPrice) * effectiveDeposit) : 0)
+          }));
+
       const depositBill: Order = {
         id: `ord-dep-${Date.now()}`,
         localOrderId: `${paymentType === 'FULL' ? 'FULL' : 'DEP'}-${newOrder.orderNo}`,
@@ -828,22 +901,8 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
         customerId: selectedCustomerId,
         customerName: newOrder.customerName,
         customerGender,
-        branch: activeShift.branch || 'SHOP',
-        items: orderItems.map((it, idx) => ({
-          variantId: `custom-order-${newOrder.id}-${idx}`,
-          productName: `[สั่งตัด] ${it.itemDescription || 'รายการสั่งตัด'}${it.sizeMode === 'STANDARD' && it.standardSize ? ` (${it.standardSize})` : ''}`,
-          sku: `${newOrder.orderNo}-${idx + 1}`,
-          barcode: newOrder.orderNo,
-          attributes: {
-            'ประเภท': it.categoryType || 'SHIRT',
-            'ไซส์': it.sizeMode === 'STANDARD' ? (it.standardSize || 'M') : 'วัดตัวเฉพาะบุคคล',
-            'ผ้า': it.fabricType || '-'
-          },
-          qty: it.qty || 1,
-          unitPrice: paymentType === 'FULL' ? it.unitPrice : Math.round(((it.unitPrice * (it.qty || 1)) / totalPrice) * effectiveDeposit),
-          costPrice: 0,
-          lineTotal: paymentType === 'FULL' ? it.lineTotal : Math.round((it.lineTotal / totalPrice) * effectiveDeposit)
-        })),
+        branch,
+        items: billItems,
         subtotal: effectiveDeposit,
         promoDiscount: 0,
         netTotal: effectiveDeposit,
@@ -890,9 +949,12 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
       meas.thigh || meas.crotch || meas.legOpening || meas.customDimension
     );
 
-    // Dynamic QR for printable A4: For remaining balance due (or deposit/total)
-    const printAmount = order.balanceDue > 0 ? order.balanceDue : (order.depositAmount > 0 ? order.depositAmount : order.totalPrice);
-    const printPromptPayPayload = settings?.promptPayId
+    // Dynamic QR for printable A4: For remaining balance due (or deposit/total), hide if HOLD with 0 price
+    const isHoldOrder = order.status === 'HOLD' || order.paymentType === 'HOLD';
+    const printAmount = isHoldOrder
+      ? (order.totalPrice > 0 ? order.totalPrice : 0)
+      : (order.balanceDue > 0 ? order.balanceDue : (order.depositAmount > 0 ? order.depositAmount : order.totalPrice));
+    const printPromptPayPayload = (!isHoldOrder && settings?.promptPayId && printAmount > 0)
       ? PromptPayService.generatePayload(settings.promptPayId, printAmount)
       : '';
     const printQrUrl = printPromptPayPayload
@@ -1015,7 +1077,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                   <div><b>ผู้ออกใบสั่ง:</b> ${order.staffName} (สาขาหน้าร้าน)</div>
                   <div><b>กำหนดส่งมอบ / นัดรับ:</b> <span style="font-size: 11.5px; font-weight: 800; color: #b45309;">${order.dueDate ? `${new Date(order.dueDate).toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric' })} (${order.dueDate.split('-').reverse().join('/')})` : '-'}</span></div>
                   <div><b>ประเภทสินค้า:</b> ${CATEGORY_OPTIONS.find(c => c.id === order.categoryType)?.label || 'สั่งตัดพิเศษ'}</div>
-                  <div><b>ช่องทางชำระมัดจำ:</b> ${order.depositPaymentMethod === 'PROMPTPAY' ? 'สแกนโอน PromptPay QR' : 'เงินสด'}</div>
+                  <div><b>สถานะการชำระเงิน:</b> ${isHoldOrder ? '⏸️ พักบิลไว้ก่อน (รอสรุปราคา / ยังไม่คิดเงิน)' : (order.depositPaymentMethod === 'PROMPTPAY' ? 'สแกนโอน PromptPay QR' : 'เงินสด')}</div>
                 </div>
               </td>
             </tr>
@@ -1274,7 +1336,13 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
           <table style="width: 100%; border-collapse: collapse; margin-bottom: 15px;">
             <tr>
               <td style="width: 52%; vertical-align: middle; padding-right: 15px;">
-                ${printQrUrl ? `
+                ${isHoldOrder ? `
+                  <div style="background: #eef2ff; border: 1.5px dashed #6366f1; border-radius: 8px; padding: 10px 12px; font-size: 10.5px; color: #312e81;">
+                    <div style="font-weight: 800; font-size: 11px; margin-bottom: 3px;">⏸️ พักบิลไว้ก่อน / รอสรุปราคา (HOLD)</div>
+                    <div>• บันทึกข้อมูลการวัดตัวและรายละเอียดเรียบร้อยแล้ว</div>
+                    <div>• ยังไม่มีการรับชำระเงิน (สามารถแจ้งราคาและรับชำระภายหลังได้)</div>
+                  </div>
+                ` : printQrUrl ? `
                   <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; display: flex; align-items: center; gap: 12px;">
                     <img src="${printQrUrl}" style="width: 90px; height: 90px; object-fit: contain; border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff; padding: 3px;" alt="PromptPay QR" />
                     <div style="flex: 1;">
@@ -1302,16 +1370,18 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                 <table class="summary-table">
                   <tr>
                     <td>ยอดรวมทั้งสิ้น (Total):</td>
-                    <td style="text-align: right; font-weight: 700;">฿${order.totalPrice.toLocaleString()}</td>
+                    <td style="text-align: right; font-weight: 700;">${order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()}` : '<span style="color:#4f46e5;">รอสรุปราคา</span>'}</td>
                   </tr>
-                  <tr style="color: #15803d;">
-                    <td><b>${order.balanceDue <= 0 ? '✓ ชำระเต็มจำนวนแล้ว (100%):' : 'เงินมัดจำที่ชำระแล้ว:'}</b></td>
+                  <tr style="color: ${isHoldOrder ? '#4f46e5' : '#15803d'};">
+                    <td><b>${isHoldOrder ? '⏸️ พักบิลไว้ (ยังไม่คิดเงิน):' : order.balanceDue <= 0 ? '✓ ชำระเต็มจำนวนแล้ว (100%):' : 'เงินมัดจำที่ชำระแล้ว:'}</b></td>
                     <td style="text-align: right; font-weight: 700;">฿${order.depositAmount.toLocaleString()}</td>
                   </tr>
-                  <tr class="total-row" style="color: ${order.balanceDue <= 0 ? '#15803d' : '#b91c1c'};">
+                  <tr class="total-row" style="color: ${isHoldOrder ? '#4f46e5' : order.balanceDue <= 0 ? '#15803d' : '#b91c1c'};">
                     <td style="font-weight: 700;">ยอดค้างชำระคงเหลือ (Balance Due):</td>
                     <td style="text-align: right; font-weight: 800;">
-                      ${order.balanceDue <= 0 ? '฿0 (ชำระครบถ้วน)' : `฿${order.balanceDue.toLocaleString()}`}
+                      ${isHoldOrder
+                        ? (order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()} (รอชำระ)` : 'รอสรุปราคา')
+                        : (order.balanceDue <= 0 ? '฿0 (ชำระครบถ้วน)' : `฿${order.balanceDue.toLocaleString()}`)}
                     </td>
                   </tr>
                 </table>
@@ -1440,75 +1510,109 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
           {viewState === 'SUCCESS_VIEW' && savedOrder ? (
             /* SUCCESS VIEW */
             <div className="space-y-6 text-center py-4">
-              <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto shadow-lg">
-                <CheckCircle2 className="w-8 h-8" />
-              </div>
-
-              <div>
-                <h4 className="text-base font-extrabold text-white">บันทึกใบสั่งผลิตสำเร็จเรียบร้อย!</h4>
-                <p className="text-xs text-slate-400 mt-1">
-                  เลขที่ใบสั่ง: <span className="font-mono font-bold text-amber-400">{savedOrder.orderNo}</span>
-                </p>
-              </div>
-
-              {/* Order Summary Card */}
-              <div className="p-4 bg-slate-950/80 rounded-2xl border border-slate-800 text-left text-xs space-y-2 max-w-md mx-auto">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">ลูกค้า:</span>
-                  <span className="font-bold text-white">{savedOrder.customerName} ({savedOrder.customerPhone})</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">ประเภท / รายละเอียด:</span>
-                  <span className="font-bold text-slate-200">{savedOrder.itemDescription}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">วันกำหนดนัดรับ:</span>
-                  <span className="font-bold text-amber-400">{savedOrder.dueDate}</span>
-                </div>
-                <div className="border-t border-slate-800 pt-2 flex justify-between">
-                  <span className="text-slate-400">ยอดรวมทั้งสิ้น:</span>
-                  <span className="font-bold text-white font-mono">฿{savedOrder.totalPrice.toLocaleString()}</span>
-                </div>
-                {savedOrder.paymentType === 'FULL' || savedOrder.depositAmount >= savedOrder.totalPrice ? (
-                  <div className="flex justify-between text-emerald-400 font-bold border-t border-slate-800 pt-1">
-                    <span>สถานะการชำระ:</span>
-                    <span>✓ ชำระเต็มจำนวนแล้ว (100%)</span>
-                  </div>
-                ) : (
+              {(() => {
+                const isHoldSaved = savedOrder.status === 'HOLD' || savedOrder.paymentType === 'HOLD';
+                const isFullSaved = !isHoldSaved && (savedOrder.paymentType === 'FULL' || (savedOrder.totalPrice > 0 && savedOrder.depositAmount >= savedOrder.totalPrice));
+                return (
                   <>
-                    <div className="flex justify-between text-emerald-400">
-                      <span>มัดจำที่ชำระแล้ว:</span>
-                      <span className="font-bold font-mono">฿{savedOrder.depositAmount.toLocaleString()}</span>
+                    <div className={`w-16 h-16 rounded-full flex items-center justify-center mx-auto shadow-lg border ${
+                      isHoldSaved
+                        ? 'bg-indigo-500/20 border-indigo-500/40 text-indigo-300'
+                        : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-400'
+                    }`}>
+                      {isHoldSaved ? <Clock className="w-8 h-8" /> : <CheckCircle2 className="w-8 h-8" />}
                     </div>
-                    <div className="flex justify-between text-rose-400 font-bold border-t border-slate-800 pt-1">
-                      <span>ยอดค้างชำระคงเหลือ:</span>
-                      <span className="font-mono">฿{savedOrder.balanceDue.toLocaleString()}</span>
+
+                    <div>
+                      <h4 className="text-base font-extrabold text-white">
+                        {isHoldSaved
+                          ? 'บันทึกพักงานสั่งตัดไว้เรียบร้อย! (ยังไม่คิดเงิน)'
+                          : 'บันทึกใบสั่งผลิตสำเร็จเรียบร้อย!'}
+                      </h4>
+                      <p className="text-xs text-slate-400 mt-1">
+                        เลขที่ใบสั่ง: <span className="font-mono font-bold text-amber-400">{savedOrder.orderNo}</span>
+                      </p>
+                    </div>
+
+                    {/* Order Summary Card */}
+                    <div className="p-4 bg-slate-950/80 rounded-2xl border border-slate-800 text-left text-xs space-y-2 max-w-md mx-auto">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">ลูกค้า:</span>
+                        <span className="font-bold text-white">{savedOrder.customerName} ({savedOrder.customerPhone})</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">ประเภท / รายละเอียด:</span>
+                        <span className="font-bold text-slate-200">{savedOrder.itemDescription}</span>
+                      </div>
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">วันกำหนดนัดรับ:</span>
+                        <span className="font-bold text-amber-400">{savedOrder.dueDate}</span>
+                      </div>
+                      <div className="border-t border-slate-800 pt-2 flex justify-between">
+                        <span className="text-slate-400">ยอดรวมทั้งสิ้น:</span>
+                        <span className="font-bold text-white font-mono">
+                          {savedOrder.totalPrice > 0 ? `฿${savedOrder.totalPrice.toLocaleString()}` : 'รอสรุปราคา'}
+                        </span>
+                      </div>
+                      {isHoldSaved ? (
+                        <div className="flex justify-between text-indigo-300 font-bold border-t border-slate-800 pt-1">
+                          <span>สถานะการชำระ:</span>
+                          <span>⏸️ พักบิลไว้ก่อน (ยังไม่คิดเงินเข้ากะ)</span>
+                        </div>
+                      ) : isFullSaved ? (
+                        <div className="flex justify-between text-emerald-400 font-bold border-t border-slate-800 pt-1">
+                          <span>สถานะการชำระ:</span>
+                          <span>✓ ชำระเต็มจำนวนแล้ว (100%)</span>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="flex justify-between text-emerald-400">
+                            <span>มัดจำที่ชำระแล้ว:</span>
+                            <span className="font-bold font-mono">฿{savedOrder.depositAmount.toLocaleString()}</span>
+                          </div>
+                          <div className="flex justify-between text-rose-400 font-bold border-t border-slate-800 pt-1">
+                            <span>ยอดค้างชำระคงเหลือ:</span>
+                            <span className="font-mono">฿{savedOrder.balanceDue.toLocaleString()}</span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {/* Notice Card */}
+                    <div className={`p-3 rounded-2xl max-w-md mx-auto text-xs flex items-center gap-2.5 text-left border ${
+                      isHoldSaved
+                        ? 'bg-indigo-950/40 border-indigo-500/30 text-indigo-200'
+                        : 'bg-sky-950/40 border-sky-500/30 text-sky-200'
+                    }`}>
+                      {isHoldSaved ? <Clock className="w-5 h-5 text-indigo-400 flex-shrink-0" /> : <QrCode className="w-5 h-5 text-sky-400 flex-shrink-0" />}
+                      <div>
+                        {isHoldSaved ? (
+                          <>
+                            <span className="font-bold text-white">บันทึกข้อมูลวัดตัวไว้ในคิว "พักไว้ / รอราคา" แล้ว</span>
+                            <p className="text-[11px] text-indigo-200/80 mt-0.5">
+                              เมื่อทราบราคาหรือพร้อมรับเงิน ให้ไปที่ปุ่ม <b>"คิวสั่งตัด/รับของ"</b> &gt; กด <b>"ใส่ราคา &amp; คิดเงินเข้ากะ"</b> เพื่อพิมพ์ใบให้ลูกค้าและคิดเงินรวมกะได้ทันที
+                            </p>
+                          </>
+                        ) : savedOrder.balanceDue > 0 ? (
+                          <>
+                            <span className="font-bold text-white">ระบบแนบ PromptPay QR ลงในใบสั่งตัด A4 ให้เรียบร้อย</span>
+                            <p className="text-[11px] text-sky-300/80 mt-0.5">
+                              ลูกค้าสามารถนำเอกสาร A4 นี้มาสแกนจ่ายยอดคงเหลือ (฿{savedOrder.balanceDue.toLocaleString()}) ผ่านมือถือในวันรับสินค้าได้ทันที
+                            </p>
+                          </>
+                        ) : (
+                          <>
+                            <span className="font-bold text-emerald-300">ชำระเต็มจำนวนเรียบร้อย 100%</span>
+                            <p className="text-[11px] text-sky-300/80 mt-0.5">
+                              ไม่มียอดค้างชำระในวันรับสินค้า ระบบระบุสถานะชำระครบถ้วนในเอกสาร A4 แล้ว
+                            </p>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </>
-                )}
-              </div>
-
-              {/* QR Code Embedded Notice */}
-              <div className="p-3 bg-sky-950/40 border border-sky-500/30 rounded-2xl max-w-md mx-auto text-xs text-sky-200 flex items-center gap-2.5 text-left">
-                <QrCode className="w-5 h-5 text-sky-400 flex-shrink-0" />
-                <div>
-                  {savedOrder.balanceDue > 0 ? (
-                    <>
-                      <span className="font-bold text-white">ระบบแนบ PromptPay QR ลงในใบสั่งตัด A4 ให้เรียบร้อย</span>
-                      <p className="text-[11px] text-sky-300/80 mt-0.5">
-                        ลูกค้าสามารถนำเอกสาร A4 นี้มาสแกนจ่ายยอดคงเหลือ (฿{savedOrder.balanceDue.toLocaleString()}) ผ่านมือถือในวันรับสินค้าได้ทันที
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <span className="font-bold text-emerald-300">ชำระเต็มจำนวนเรียบร้อย 100%</span>
-                      <p className="text-[11px] text-sky-300/80 mt-0.5">
-                        ไม่มียอดค้างชำระในวันรับสินค้า ระบบระบุสถานะชำระครบถ้วนในเอกสาร A4 แล้ว
-                      </p>
-                    </>
-                  )}
-                </div>
-              </div>
+                );
+              })()}
 
               {/* Print & Download Action Buttons */}
               <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
@@ -1558,7 +1662,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                     <span className="text-lg">⚠️</span>
                     <div>
                       <div className="font-bold text-white">ยังไม่มีกะพนักงานเปิดอยู่!</div>
-                      <div className="text-[11px] text-rose-300">จำเป็นต้องเปิดกะก่อนรับเงินมัดจำ เพื่อให้ระบบรวมยอดเงินเข้าลิ้นชัก</div>
+                      <div className="text-[11px] text-rose-300">ต้องเปิดกะก่อนหากรับเงินมัดจำ/จ่ายเต็ม (หรือเลือกโหมด <b>"พักไว้ก่อน / รอราคา"</b> เพื่อบันทึกข้อมูลวัดตัวไว้ก่อนได้)</div>
                     </div>
                   </div>
                   {onOpenShiftRequired && (
@@ -1584,7 +1688,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                     setOrderType('INDIVIDUAL');
                     const indTotal = orderItems.reduce((acc, it) => acc + (it.lineTotal || (it.qty * it.unitPrice)), 0);
                     setTotalPrice(indTotal);
-                    setDepositAmount(paymentType === 'FULL' ? indTotal : Math.round(indTotal / 2));
+                    setDepositAmount(paymentType === 'HOLD' ? 0 : paymentType === 'FULL' ? indTotal : Math.round(indTotal / 2));
                   }}
                   className={`py-2.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 border ${
                     orderType === 'INDIVIDUAL'
@@ -1601,7 +1705,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                     setOrderType('TEAM');
                     const teamTotal = teamMembers.reduce((acc, m) => acc + (m.lineTotal || (m.qty * m.unitPrice)), 0);
                     setTotalPrice(teamTotal);
-                    setDepositAmount(paymentType === 'FULL' ? teamTotal : Math.round(teamTotal / 2));
+                    setDepositAmount(paymentType === 'HOLD' ? 0 : paymentType === 'FULL' ? teamTotal : Math.round(teamTotal / 2));
                   }}
                   className={`py-2.5 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-2 border ${
                     orderType === 'TEAM'
@@ -1908,11 +2012,11 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                         <label className="block text-[11px] font-bold text-slate-300 mb-1">
                           รูปแบบการรับชำระเงิน
                         </label>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-3 gap-2">
                           <button
                             type="button"
                             onClick={() => handlePaymentTypeToggle('DEPOSIT')}
-                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                            className={`py-2 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 border ${
                               paymentType === 'DEPOSIT'
                                 ? 'bg-amber-600 text-white border-amber-500 shadow-md ring-2 ring-amber-400/40'
                                 : 'bg-slate-800 text-slate-400 border-slate-700'
@@ -1923,7 +2027,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                           <button
                             type="button"
                             onClick={() => handlePaymentTypeToggle('FULL')}
-                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                            className={`py-2 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 border ${
                               paymentType === 'FULL'
                                 ? 'bg-emerald-600 text-white border-emerald-500 shadow-md ring-2 ring-emerald-400/40'
                                 : 'bg-slate-800 text-slate-400 border-slate-700'
@@ -1931,44 +2035,74 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                           >
                             <span>จ่ายเต็ม 100%</span>
                           </button>
+                          <button
+                            type="button"
+                            onClick={() => handlePaymentTypeToggle('HOLD')}
+                            className={`py-2 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 border ${
+                              paymentType === 'HOLD'
+                                ? 'bg-indigo-600 text-white border-indigo-400 shadow-md ring-2 ring-indigo-400/40'
+                                : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-indigo-300'
+                            }`}
+                          >
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>พักไว้/รอราคา</span>
+                          </button>
                         </div>
                       </div>
 
                       {/* Payment Method */}
-                      <div>
-                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                          ช่องทางการชำระ
-                        </label>
-                        <div className="grid grid-cols-2 gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setPaymentMethod('PROMPTPAY')}
-                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
-                              paymentMethod === 'PROMPTPAY'
-                                ? 'bg-sky-600 text-white border-sky-500 shadow-md ring-2 ring-sky-400/40'
-                                : 'bg-slate-800 text-slate-400 border-slate-700'
-                            }`}
-                          >
-                            <QrCode className="w-3.5 h-3.5" />
-                            <span>PromptPay QR</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setPaymentMethod('CASH')}
-                            className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
-                              paymentMethod === 'CASH'
-                                ? 'bg-emerald-600 text-white border-emerald-500 shadow-md ring-2 ring-emerald-400/40'
-                                : 'bg-slate-800 text-slate-400 border-slate-700'
-                            }`}
-                          >
-                            <Banknote className="w-3.5 h-3.5" />
-                            <span>เงินสด</span>
-                          </button>
+                      {paymentType !== 'HOLD' ? (
+                        <div>
+                          <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                            ช่องทางการชำระ
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMethod('PROMPTPAY')}
+                              className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                                paymentMethod === 'PROMPTPAY'
+                                  ? 'bg-sky-600 text-white border-sky-500 shadow-md ring-2 ring-sky-400/40'
+                                  : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>PromptPay QR</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMethod('CASH')}
+                              className={`py-2 px-3 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 border ${
+                                paymentMethod === 'CASH'
+                                  ? 'bg-emerald-600 text-white border-emerald-500 shadow-md ring-2 ring-emerald-400/40'
+                                  : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              <Banknote className="w-3.5 h-3.5" />
+                              <span>เงินสด</span>
+                            </button>
+                          </div>
                         </div>
-                      </div>
+                      ) : (
+                        <div className="p-2.5 bg-indigo-950/40 border border-indigo-500/40 rounded-xl flex items-center justify-between gap-2 text-[11px]">
+                          <div className="text-indigo-200">
+                            <div className="font-bold text-indigo-300">⏸️ พักบิลไว้ก่อน / ยังไม่คิดเงิน</div>
+                            <div className="text-[10px] text-indigo-200/80">ยังไม่นับรวมในกะ สามารถกลับมาใส่ราคาและคิดเงินภายหลังได้</div>
+                          </div>
+                          {totalPrice > 0 && (
+                            <button
+                              type="button"
+                              onClick={handleResetPricesToZeroForHold}
+                              className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[10px] font-bold whitespace-nowrap transition shrink-0"
+                            >
+                              ตั้งราคาเป็น ฿0
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
 
-                    {paymentMethod === 'PROMPTPAY' && depositAmount > 0 && (
+                    {paymentType !== 'HOLD' && paymentMethod === 'PROMPTPAY' && depositAmount > 0 && (
                       <div className="p-3 bg-slate-900 border border-sky-500/40 rounded-2xl flex flex-col sm:flex-row items-center gap-3.5 shadow-inner">
                         <div className="bg-white p-2 rounded-xl flex-shrink-0 shadow">
                           {qrImageUrl ? (
@@ -2003,19 +2137,35 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                     <div className="p-3 bg-slate-900/90 rounded-xl border border-slate-800 flex flex-col sm:flex-row justify-between items-center gap-2">
                       <div className="text-xs">
                         <span className="text-slate-400">ยอดรวมทั้งสิ้น: </span>
-                        <span className="font-mono font-bold text-white">฿{totalPrice.toLocaleString()} บาท</span>
+                        <span className="font-mono font-bold text-white">
+                          {totalPrice > 0 ? `฿${totalPrice.toLocaleString()} บาท` : 'รอสรุปราคา'}
+                        </span>
                         <span className="text-slate-500 mx-2">|</span>
-                        <span className="text-emerald-400 font-bold">รับชำระมัดจำ/วันนี้: ฿{depositAmount.toLocaleString()} บาท</span>
-                        <span className="text-slate-500 mx-2">|</span>
-                        <span className="text-rose-400 font-bold">ยอดค้างชำระวันรับของ: ฿{Math.max(0, totalPrice - depositAmount).toLocaleString()} บาท</span>
+                        {paymentType === 'HOLD' ? (
+                          <span className="text-indigo-300 font-bold">⏸️ พักไว้ก่อน (ยังไม่คิดเงินเข้ากะ)</span>
+                        ) : (
+                          <>
+                            <span className="text-emerald-400 font-bold">รับชำระมัดจำ/วันนี้: ฿{depositAmount.toLocaleString()} บาท</span>
+                            <span className="text-slate-500 mx-2">|</span>
+                            <span className="text-rose-400 font-bold">ยอดค้างชำระวันรับของ: ฿{Math.max(0, totalPrice - depositAmount).toLocaleString()} บาท</span>
+                          </>
+                        )}
                       </div>
 
                       <button
                         type="submit"
-                        className="w-full sm:w-auto px-6 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition active:scale-95"
+                        className={`w-full sm:w-auto px-6 py-2.5 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-lg transition active:scale-95 ${
+                          paymentType === 'HOLD'
+                            ? 'bg-gradient-to-r from-indigo-600 to-violet-700 hover:from-indigo-700 hover:to-violet-800'
+                            : 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800'
+                        }`}
                       >
-                        <Check className="w-4 h-4" />
-                        <span>บันทึกใบสั่งผลิตแบบเป็นทีม (รับ ฿{depositAmount.toLocaleString()})</span>
+                        {paymentType === 'HOLD' ? <Clock className="w-4 h-4" /> : <Check className="w-4 h-4" />}
+                        <span>
+                          {paymentType === 'HOLD'
+                            ? '⏸️ บันทึกพักงานสั่งตัดเป็นทีม (ยังไม่คิดเงิน)'
+                            : `บันทึกใบสั่งผลิตแบบเป็นทีม (รับ ฿${depositAmount.toLocaleString()})`}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -2606,8 +2756,10 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                         <input
                           type="number"
                           min={0}
-                          value={currentItem.unitPrice || 0}
+                          value={currentItem.unitPrice === 0 ? '' : currentItem.unitPrice}
+                          onFocus={e => e.target.select()}
                           onChange={e => handleUpdateActiveItem({ unitPrice: parseInt(e.target.value, 10) || 0 })}
+                          placeholder="0"
                           className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-amber-400 font-mono font-bold"
                         />
                       </div>
@@ -2787,13 +2939,13 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
 
                   {/* Pricing & Payment Mode */}
                   <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-2xl space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <span className="text-xs font-bold text-amber-300">รูปแบบการชำระเงิน:</span>
-                      <div className="flex bg-slate-800 p-0.5 rounded-xl border border-slate-700 text-xs">
+                      <div className="flex flex-wrap bg-slate-800 p-0.5 rounded-xl border border-slate-700 text-xs gap-0.5">
                         <button
                           type="button"
                           onClick={() => handlePaymentTypeToggle('FULL')}
-                          className={`px-3 py-1 rounded-lg font-bold transition ${
+                          className={`px-2.5 py-1 rounded-lg font-bold transition ${
                             paymentType === 'FULL'
                               ? 'bg-emerald-600 text-white shadow'
                               : 'text-slate-400 hover:text-white'
@@ -2804,7 +2956,7 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                         <button
                           type="button"
                           onClick={() => handlePaymentTypeToggle('DEPOSIT')}
-                          className={`px-3 py-1 rounded-lg font-bold transition ${
+                          className={`px-2.5 py-1 rounded-lg font-bold transition ${
                             paymentType === 'DEPOSIT'
                               ? 'bg-amber-600 text-white shadow'
                               : 'text-slate-400 hover:text-white'
@@ -2812,110 +2964,158 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                         >
                           ชำระมัดจำ (Deposit)
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePaymentTypeToggle('HOLD')}
+                          className={`px-2.5 py-1 rounded-lg font-bold transition flex items-center gap-1 ${
+                            paymentType === 'HOLD'
+                              ? 'bg-indigo-600 text-white shadow'
+                              : 'text-slate-400 hover:text-indigo-300'
+                          }`}
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>พักไว้/รอราคา (Hold)</span>
+                        </button>
                       </div>
                     </div>
+
+                    {paymentType === 'HOLD' && (
+                      <div className="p-3 bg-indigo-950/40 border border-indigo-500/40 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
+                        <div className="text-indigo-200">
+                          <div className="font-bold text-indigo-300 flex items-center gap-1.5">
+                            <Clock className="w-3.5 h-3.5" />
+                            <span>โหมดพักบิลไว้ก่อน / ยังไม่คิดเงิน (Hold)</span>
+                          </div>
+                          <p className="text-[11px] text-indigo-200/80 mt-0.5">
+                            บันทึกสัดส่วนวัดตัวและรายละเอียดไว้ก่อนได้ แม้ยังไม่ทราบราคา (ใส่ 0 บาทได้) โดยยังไม่นับรวมในกะพนักงาน
+                          </p>
+                        </div>
+                        {totalPrice > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleResetPricesToZeroForHold}
+                            className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-[11px] font-bold whitespace-nowrap transition shrink-0"
+                          >
+                            ตั้งราคาเป็น ฿0 (รอแจ้งราคา)
+                          </button>
+                        )}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-2 gap-3 text-xs">
                       <div>
                         <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                          ยอดราคาผลิตรวม ({orderItems.length} รายการ) *
+                          ยอดราคาผลิตรวม ({orderItems.length} รายการ){paymentType === 'HOLD' ? ' (ใส่ 0 ได้)' : ' *'}
                         </label>
                         <input
                           type="number"
-                          min={1}
-                          required
+                          min={paymentType === 'HOLD' ? 0 : 1}
+                          required={paymentType !== 'HOLD'}
                           value={totalPrice === 0 ? '' : totalPrice}
                           onFocus={e => e.target.select()}
                           onChange={e => handlePriceChange(parseInt(e.target.value, 10) || 0)}
-                          placeholder="0"
+                          placeholder={paymentType === 'HOLD' ? '0 (รอสรุปราคา)' : '0'}
                           className="w-full px-3.5 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-bold font-mono text-amber-400"
                         />
                       </div>
 
                       <div>
                         <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                          {paymentType === 'FULL' ? 'ยอดชำระเต็มจำนวน (100%) *' : `เงินมัดจำ (แนะนำ 50% = ฿${Math.round(totalPrice / 2).toLocaleString()}) *`}
+                          {paymentType === 'HOLD'
+                            ? 'ยอดรับชำระวันนี้ (พักบิลไว้ก่อน)'
+                            : paymentType === 'FULL'
+                            ? 'ยอดชำระเต็มจำนวน (100%) *'
+                            : `เงินมัดจำ (แนะนำ 50% = ฿${Math.round(totalPrice / 2).toLocaleString()}) *`}
                         </label>
                         <input
                           type="number"
                           min={0}
                           max={totalPrice}
-                          required
-                          value={depositAmount === 0 ? '' : depositAmount}
+                          disabled={paymentType === 'HOLD'}
+                          required={paymentType !== 'HOLD'}
+                          value={paymentType === 'HOLD' ? 0 : (depositAmount === 0 ? '' : depositAmount)}
                           onFocus={e => e.target.select()}
                           onChange={e => setDepositAmount(parseInt(e.target.value, 10) || 0)}
                           placeholder="0"
-                          className="w-full px-3.5 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-bold font-mono text-emerald-400"
+                          className="w-full px-3.5 py-2 bg-slate-800 border border-slate-700 rounded-xl text-sm font-bold font-mono text-emerald-400 disabled:opacity-50"
                         />
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800">
-                      <span className="text-slate-400">
-                        ช่องทางชำระเงิน{paymentType === 'FULL' ? '' : 'มัดจำ'}:
-                      </span>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('PROMPTPAY')}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition border ${
-                            paymentMethod === 'PROMPTPAY' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 border-slate-700'
-                          }`}
-                        >
-                          PromptPay QR
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setPaymentMethod('CASH')}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition border ${
-                            paymentMethod === 'CASH' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-800 text-slate-400 border-slate-700'
-                          }`}
-                        >
-                          เงินสด
-                        </button>
-                      </div>
-                    </div>
+                    {paymentType !== 'HOLD' && (
+                      <>
+                        <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-800">
+                          <span className="text-slate-400">
+                            ช่องทางชำระเงิน{paymentType === 'FULL' ? '' : 'มัดจำ'}:
+                          </span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMethod('PROMPTPAY')}
+                              className={`px-3 py-1 rounded-lg text-xs font-bold transition border ${
+                                paymentMethod === 'PROMPTPAY' ? 'bg-sky-600 text-white border-sky-500' : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              PromptPay QR
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMethod('CASH')}
+                              className={`px-3 py-1 rounded-lg text-xs font-bold transition border ${
+                                paymentMethod === 'CASH' ? 'bg-emerald-600 text-white border-emerald-500' : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              เงินสด
+                            </button>
+                          </div>
+                        </div>
 
-                    {/* Live PromptPay QR for Deposit/Full payment scanning directly at counter */}
-                    {paymentMethod === 'PROMPTPAY' && depositAmount > 0 && (
-                      <div className="p-3 bg-slate-900 border border-sky-500/40 rounded-2xl flex flex-col sm:flex-row items-center gap-3.5 shadow-inner">
-                        <div className="bg-white p-2 rounded-xl flex-shrink-0 shadow">
-                          {qrImageUrl ? (
-                            <img
-                              src={qrImageUrl}
-                              alt="PromptPay QR"
-                              className="w-24 h-24 object-contain rounded-lg"
-                            />
-                          ) : (
-                            <div className="w-24 h-24 flex flex-col items-center justify-center text-slate-400 text-center p-1">
-                              <QrCode className="w-6 h-6 mb-1 text-slate-300" />
-                              <span className="text-[9px]">ไม่พบเลขพร้อมเพย์</span>
+                        {/* Live PromptPay QR for Deposit/Full payment scanning directly at counter */}
+                        {paymentMethod === 'PROMPTPAY' && depositAmount > 0 && (
+                          <div className="p-3 bg-slate-900 border border-sky-500/40 rounded-2xl flex flex-col sm:flex-row items-center gap-3.5 shadow-inner">
+                            <div className="bg-white p-2 rounded-xl flex-shrink-0 shadow">
+                              {qrImageUrl ? (
+                                <img
+                                  src={qrImageUrl}
+                                  alt="PromptPay QR"
+                                  className="w-24 h-24 object-contain rounded-lg"
+                                />
+                              ) : (
+                                <div className="w-24 h-24 flex flex-col items-center justify-center text-slate-400 text-center p-1">
+                                  <QrCode className="w-6 h-6 mb-1 text-slate-300" />
+                                  <span className="text-[9px]">ไม่พบเลขพร้อมเพย์</span>
+                                </div>
+                              )}
                             </div>
-                          )}
-                        </div>
-                        <div className="flex-1 text-center sm:text-left space-y-1">
-                          <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10.5px] font-bold border border-sky-500/40">
-                            <QrCode className="w-3 h-3" />
-                            <span>สแกนจ่าย{paymentType === 'FULL' ? 'เต็มจำนวน 100%' : 'มัดจำ 50%'} ทันที (PromptPay)</span>
+                            <div className="flex-1 text-center sm:text-left space-y-1">
+                              <div className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 text-[10.5px] font-bold border border-sky-500/40">
+                                <QrCode className="w-3 h-3" />
+                                <span>สแกนจ่าย{paymentType === 'FULL' ? 'เต็มจำนวน 100%' : 'มัดจำ 50%'} ทันที (PromptPay)</span>
+                              </div>
+                              <div className="text-xs font-bold text-white">
+                                ยอดชำระ: <span className="font-mono text-emerald-400 text-sm font-black">฿{depositAmount.toLocaleString()}</span>
+                              </div>
+                              <p className="text-[10px] text-slate-400 leading-relaxed">
+                                {settings?.promptPayId ? (
+                                  <>พร้อมเพย์: <b className="font-mono text-slate-200">{settings.promptPayId}</b><br />• สแกนจ่ายที่เคาน์เตอร์นี้ หรือสแกนผ่าน <b>"หน้าจอที่ 2 ของลูกค้า"</b> ได้พร้อมกัน</>
+                                ) : (
+                                  <span className="text-amber-400">* ยังไม่ได้ตั้งค่าเบอร์พร้อมเพย์ในระบบ (ไปที่ เมนูตั้งค่า)</span>
+                                )}
+                              </p>
+                            </div>
                           </div>
-                          <div className="text-xs font-bold text-white">
-                            ยอดชำระ: <span className="font-mono text-emerald-400 text-sm font-black">฿{depositAmount.toLocaleString()}</span>
-                          </div>
-                          <p className="text-[10px] text-slate-400 leading-relaxed">
-                            {settings?.promptPayId ? (
-                              <>พร้อมเพย์: <b className="font-mono text-slate-200">{settings.promptPayId}</b><br />• สแกนจ่ายที่เคาน์เตอร์นี้ หรือสแกนผ่าน <b>"หน้าจอที่ 2 ของลูกค้า"</b> ได้พร้อมกัน</>
-                            ) : (
-                              <span className="text-amber-400">* ยังไม่ได้ตั้งค่าเบอร์พร้อมเพย์ในระบบ (ไปที่ เมนูตั้งค่า)</span>
-                            )}
-                          </p>
-                        </div>
-                      </div>
+                        )}
+                      </>
                     )}
 
                     <div className="flex items-center justify-between text-xs bg-slate-900 p-2.5 rounded-xl border border-slate-800">
-                      <span className="text-rose-300 font-bold">ยอดค้างชำระเมื่อรับของ:</span>
-                      <span className="font-mono font-black text-rose-400 text-sm">
-                        ฿{Math.max(0, totalPrice - depositAmount).toLocaleString()}
+                      <span className={paymentType === 'HOLD' ? 'text-indigo-300 font-bold' : 'text-rose-300 font-bold'}>
+                        {paymentType === 'HOLD' ? 'สถานะยอดเงิน:' : 'ยอดค้างชำระเมื่อรับของ:'}
+                      </span>
+                      <span className={`font-mono font-black text-sm ${paymentType === 'HOLD' ? 'text-indigo-300' : 'text-rose-400'}`}>
+                        {paymentType === 'HOLD'
+                          ? (totalPrice > 0 ? `พักบิลรอชำระ ฿${totalPrice.toLocaleString()}` : 'รอสรุปราคา (ยังไม่คิดเงิน)')
+                          : `฿${Math.max(0, totalPrice - depositAmount).toLocaleString()}`}
                       </span>
                     </div>
                   </div>
@@ -2923,11 +3123,17 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
                   <div className="pt-2 flex justify-end">
                     <button
                       type="submit"
-                      className="w-full sm:w-auto px-8 py-3 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-xl transition active:scale-95"
+                      className={`w-full sm:w-auto px-8 py-3 text-white rounded-xl text-xs font-black flex items-center justify-center gap-2 shadow-xl transition active:scale-95 ${
+                        paymentType === 'HOLD'
+                          ? 'bg-gradient-to-r from-indigo-600 to-violet-700 hover:from-indigo-700 hover:to-violet-800'
+                          : 'bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800'
+                      }`}
                     >
-                      <Check className="w-4 h-4" />
+                      {paymentType === 'HOLD' ? <Clock className="w-4 h-4" /> : <Check className="w-4 h-4" />}
                       <span>
-                        บันทึกใบสั่งผลิต{paymentType === 'FULL' ? 'และรับชำระเต็มจำนวน' : 'และรับมัดจำ'} (฿{depositAmount.toLocaleString()})
+                        {paymentType === 'HOLD'
+                          ? '⏸️ บันทึกพักงานสั่งตัดไว้ก่อน (ยังไม่คิดเงิน)'
+                          : `บันทึกใบสั่งผลิต${paymentType === 'FULL' ? 'และรับชำระเต็มจำนวน' : 'และรับมัดจำ'} (฿${depositAmount.toLocaleString()})`}
                       </span>
                     </button>
                   </div>
@@ -2995,8 +3201,20 @@ export const CustomOrderModal: React.FC<CustomOrderModalProps> = ({
           isOpen={isReceiptModalOpen}
           order={savedOrder}
           settings={settings}
-          paymentPhase={savedOrder.paymentType === 'FULL' ? 'FULL' : 'DEPOSIT'}
-          paidAmountThisTime={savedOrder.paymentType === 'FULL' ? savedOrder.totalPrice : savedOrder.depositAmount}
+          paymentPhase={
+            savedOrder.status === 'HOLD' || savedOrder.paymentType === 'HOLD'
+              ? 'HOLD'
+              : savedOrder.paymentType === 'FULL'
+              ? 'FULL'
+              : 'DEPOSIT'
+          }
+          paidAmountThisTime={
+            savedOrder.status === 'HOLD' || savedOrder.paymentType === 'HOLD'
+              ? 0
+              : savedOrder.paymentType === 'FULL'
+              ? savedOrder.totalPrice
+              : savedOrder.depositAmount
+          }
           paymentMethodThisTime={savedOrder.depositPaymentMethod}
           onClose={() => setIsReceiptModalOpen(false)}
         />

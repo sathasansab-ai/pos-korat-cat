@@ -9,7 +9,7 @@ interface CustomOrderReceiptModalProps {
   isOpen: boolean;
   order: CustomMadeOrder | null;
   settings?: StoreSettings | null;
-  paymentPhase?: 'DEPOSIT' | 'FINAL_PICKUP' | 'FULL';
+  paymentPhase?: 'DEPOSIT' | 'FINAL_PICKUP' | 'FULL' | 'HOLD';
   paidAmountThisTime?: number;
   paymentMethodThisTime?: 'PROMPTPAY' | 'CASH';
   onClose: () => void;
@@ -38,25 +38,36 @@ export const CustomOrderReceiptModal: React.FC<CustomOrderReceiptModalProps> = (
   const logoUrl = settings?.logoUrl;
 
   // Auto-detect payment phase if not explicitly provided
-  const isFinalPickup = paymentPhase === 'FINAL_PICKUP' || 
-    (order.status === 'COMPLETED' && order.balanceDue === 0 && (order.finalPaidAmount || 0) > 0);
-  const isFullPayment = paymentPhase === 'FULL' || 
-    (order.paymentType === 'FULL' || order.depositAmount >= order.totalPrice);
+  const isHold = paymentPhase === 'HOLD' || order.status === 'HOLD' || order.paymentType === 'HOLD';
+  const isFinalPickup = !isHold && (
+    paymentPhase === 'FINAL_PICKUP' || 
+    (order.status === 'COMPLETED' && order.balanceDue === 0 && (order.finalPaidAmount || 0) > 0)
+  );
+  const isFullPayment = !isHold && (
+    paymentPhase === 'FULL' || 
+    (order.paymentType === 'FULL' || (order.totalPrice > 0 && order.depositAmount >= order.totalPrice))
+  );
 
-  const receiptTitle = isFinalPickup
+  const receiptTitle = isHold
+    ? 'ใบสรุปวัดตัว & พักบิลสั่งตัด (HOLD / รอราคา)'
+    : isFinalPickup
     ? 'ใบเสร็จรับเงินส่งมอบสินค้า & ชำระยอดคงเหลือ'
     : isFullPayment
     ? 'ใบเสร็จรับเงินงานสั่งตัด (ชำระเต็มจำนวน 100%)'
     : 'ใบเสร็จรับเงินมัดจำงานสั่งตัด (DEPOSIT RECEIPT)';
 
-  const receiptSubTitle = isFinalPickup
+  const receiptSubTitle = isHold
+    ? 'CUSTOM ORDER DRAFT / PENDING PAYMENT'
+    : isFinalPickup
     ? 'FINAL PAYMENT & DELIVERY RECEIPT'
     : isFullPayment
     ? 'FULL PAYMENT RECEIPT'
     : 'TAILORING DEPOSIT RECEIPT';
 
   // Current payment amount and method
-  const currentPaid = paidAmountThisTime !== undefined
+  const currentPaid = isHold
+    ? 0
+    : paidAmountThisTime !== undefined
     ? paidAmountThisTime
     : isFinalPickup
     ? (order.finalPaidAmount ?? order.balanceDue)
@@ -68,7 +79,9 @@ export const CustomOrderReceiptModal: React.FC<CustomOrderReceiptModalProps> = (
       : (order.depositPaymentMethod || 'PROMPTPAY')
   );
 
-  const remainingBalance = isFinalPickup
+  const remainingBalance = isHold
+    ? Math.max(0, order.totalPrice || 0)
+    : isFinalPickup
     ? 0
     : isFullPayment
     ? 0
@@ -108,7 +121,7 @@ export const CustomOrderReceiptModal: React.FC<CustomOrderReceiptModalProps> = (
   }];
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/75 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
       <div className={`bg-white rounded-3xl shadow-2xl ${previewMaxWidth} w-full overflow-hidden flex flex-col my-auto border border-slate-200 transition-all duration-300`}>
         
         {/* ACTION HEADER (Hidden in Print) */}
@@ -256,21 +269,32 @@ export const CustomOrderReceiptModal: React.FC<CustomOrderReceiptModalProps> = (
           <div className="py-2 border-b border-dashed border-slate-400 space-y-1 text-[10.5px]">
             <div className="flex justify-between">
               <span>ยอดรวมงานสั่งตัดทั้งสิ้น:</span>
-              <span className="font-bold font-mono">฿{order.totalPrice.toLocaleString()}</span>
-            </div>
-
-            {/* Current Payment Highlight */}
-            <div className="flex justify-between font-black text-[12px] text-slate-900 py-1 bg-amber-50 px-1.5 rounded border border-amber-200">
-              <span>
-                {isFinalPickup ? 'ชำระยอดคงเหลือครั้งนี้:' : isFullPayment ? 'ชำระเต็มจำนวนครั้งนี้:' : 'ชำระเงินมัดจำครั้งนี้:'}
+              <span className="font-bold font-mono">
+                {order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()}` : 'รอสรุปราคา'}
               </span>
-              <span className="font-mono">฿{currentPaid.toLocaleString()}</span>
             </div>
 
-            <div className="flex justify-between text-[10px] text-slate-600 pl-1">
-              <span>ช่องทางชำระ:</span>
-              <span className="font-bold">{currentMethod === 'CASH' ? '💵 เงินสด' : '📱 PromptPay QR'}</span>
-            </div>
+            {isHold ? (
+              <div className="flex justify-between font-black text-[11px] text-indigo-900 py-1 bg-indigo-50 px-1.5 rounded border border-indigo-200">
+                <span>สถานะการชำระ:</span>
+                <span>⏸️ พักบิลไว้ (ยังไม่คิดเงิน)</span>
+              </div>
+            ) : (
+              <>
+                {/* Current Payment Highlight */}
+                <div className="flex justify-between font-black text-[12px] text-slate-900 py-1 bg-amber-50 px-1.5 rounded border border-amber-200">
+                  <span>
+                    {isFinalPickup ? 'ชำระยอดคงเหลือครั้งนี้:' : isFullPayment ? 'ชำระเต็มจำนวนครั้งนี้:' : 'ชำระเงินมัดจำครั้งนี้:'}
+                  </span>
+                  <span className="font-mono">฿{currentPaid.toLocaleString()}</span>
+                </div>
+
+                <div className="flex justify-between text-[10px] text-slate-600 pl-1">
+                  <span>ช่องทางชำระ:</span>
+                  <span className="font-bold">{currentMethod === 'CASH' ? '💵 เงินสด' : '📱 PromptPay QR'}</span>
+                </div>
+              </>
+            )}
 
             {isFinalPickup && order.depositAmount > 0 && (
               <div className="flex justify-between text-[10px] text-slate-600 pl-1">
@@ -282,7 +306,11 @@ export const CustomOrderReceiptModal: React.FC<CustomOrderReceiptModalProps> = (
             {/* Remaining Balance Due */}
             <div className="flex justify-between pt-1 border-t border-dotted border-slate-300 font-bold">
               <span>ยอดค้างชำระคงเหลือ:</span>
-              {remainingBalance === 0 ? (
+              {isHold ? (
+                <span className="text-indigo-700 font-black font-mono">
+                  {order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()} (รอชำระ)` : 'รอสรุปราคา'}
+                </span>
+              ) : remainingBalance === 0 ? (
                 <span className="text-emerald-700 font-black">✓ ชำระครบถ้วน (฿0)</span>
               ) : (
                 <span className="text-rose-700 font-black font-mono">฿{remainingBalance.toLocaleString()}</span>
@@ -297,7 +325,9 @@ export const CustomOrderReceiptModal: React.FC<CustomOrderReceiptModalProps> = (
               dangerouslySetInnerHTML={{ __html: barcodeSvg }}
             />
             <div className="text-[9px] text-slate-500 mt-1">
-              {remainingBalance > 0 
+              {isHold
+                ? '★ ใบพักบิลรอสรุปราคา กรุณานำบาร์โค้ดนี้มาแสดงเมื่อยืนยันราคาและชำระเงิน ★'
+                : remainingBalance > 0 
                 ? '★ กรุณานำสลิปนี้หรือใบสั่งตัดมาแสดงในวันรับสินค้า ★' 
                 : '★ ตรวจรับสินค้าเรียบร้อย ขอบพระคุณครับ ★'}
             </div>

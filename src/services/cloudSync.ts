@@ -270,7 +270,16 @@ class CloudSyncService {
               await db.customOrders.delete(co.id);
               continue;
             }
+            const localMatch = await db.customOrders.get(co.id);
+            const totalPriceNum = Number(co.total_price || 0);
+            const depositAmtNum = Number(co.deposit_amount || 0);
+            const balanceDueNum = Number(co.balance_due || 0);
+            const inferredPaymentType: CustomMadeOrder['paymentType'] = co.status === 'HOLD'
+              ? 'HOLD'
+              : (totalPriceNum > 0 && balanceDueNum === 0 && depositAmtNum >= totalPriceNum ? 'FULL' : 'DEPOSIT');
+
             const localCO: CustomMadeOrder = {
+              ...(localMatch || {}),
               id: co.id,
               orderNo: co.order_no,
               createdAt: co.created_at,
@@ -283,9 +292,10 @@ class CloudSyncService {
               dueDate: co.due_date,
               itemDescription: co.item_description,
               qty: Number(co.qty || 1),
-              totalPrice: Number(co.total_price || 0),
-              depositAmount: Number(co.deposit_amount || 0),
-              balanceDue: Number(co.balance_due || 0),
+              totalPrice: totalPriceNum,
+              paymentType: inferredPaymentType,
+              depositAmount: depositAmtNum,
+              balanceDue: balanceDueNum,
               depositPaymentMethod: co.deposit_payment_method,
               status: co.status,
               finalPaymentMethod: co.final_payment_method,

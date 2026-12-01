@@ -329,7 +329,7 @@ export const ReportsPage: React.FC = () => {
 
   // Accounts Receivable (AR / ทะเบียนลูกหนี้การค้าและเงินค้างชำระงานสั่งตัด)
   const todayYmd = new Date().toISOString().slice(0, 10);
-  const rawArOrders = customOrders.filter(co => (co.balanceDue || 0) > 0 && co.status !== 'CANCELLED');
+  const rawArOrders = customOrders.filter(co => (co.balanceDue || 0) > 0 && co.status !== 'CANCELLED' && co.status !== 'HOLD');
   const totalArAmount = rawArOrders.reduce((sum, co) => sum + (co.balanceDue || 0), 0);
   const totalArCount = rawArOrders.length;
   
@@ -940,7 +940,7 @@ export const ReportsPage: React.FC = () => {
         `"${co.depositPaymentMethod === 'CASH' ? 'เงินสด' : 'PromptPay'}"`,
         `"${co.dueDate}"`,
         `"${co.deliveryMethod === 'PICKUP_SHOP' ? 'รับเองที่ร้าน' : 'จัดส่งพัสดุ'}"`,
-        `"${co.status}"`,
+        `"${co.status === 'HOLD' ? 'พักบิล / รอราคา' : co.status}"`,
         `"${(co.notes || '').replace(/"/g, '""')}"`
       ].join(',');
     });
@@ -1070,7 +1070,7 @@ export const ReportsPage: React.FC = () => {
         co.balanceDue.toFixed(2),
         `"${co.dueDate || '-'}"`,
         `"${agingStatus}"`,
-        `"${co.status}"`,
+        `"${co.status === 'HOLD' ? 'พักบิล / รอราคา' : co.status}"`,
         `"${co.deliveryMethod === 'PICKUP_SHOP' ? 'รับเองที่ร้าน' : 'จัดส่งพัสดุ'}"`,
         `"${(co.notes || '').replace(/"/g, '""')}"`
       ].join(',');

@@ -34,6 +34,7 @@ import { db } from '../db';
 import type { 
   CustomMadeOrder, 
   CustomOrderItem,
+  CustomOrderTeamMember,
   StoreSettings, 
   Shift, 
   UserAccount, 
@@ -87,7 +88,7 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
 }) => {
   const [orders, setOrders] = useState<CustomMadeOrder[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'PENDING_PRODUCTION' | 'IN_PRODUCTION' | 'READY_FOR_PICKUP' | 'COMPLETED' | 'AR'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'HOLD' | 'PENDING_PRODUCTION' | 'IN_PRODUCTION' | 'READY_FOR_PICKUP' | 'COMPLETED' | 'AR'>('ALL');
   
   // Settlement modal state (when customer picks up and pays balance due)
   const [selectedOrderForSettlement, setSelectedOrderForSettlement] = useState<CustomMadeOrder | null>(null);
@@ -99,7 +100,7 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
   // Thermal Receipt Modal state
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [receiptOrder, setReceiptOrder] = useState<CustomMadeOrder | null>(null);
-  const [receiptPhase, setReceiptPhase] = useState<'DEPOSIT' | 'FINAL_PICKUP' | 'FULL'>('DEPOSIT');
+  const [receiptPhase, setReceiptPhase] = useState<'DEPOSIT' | 'FINAL_PICKUP' | 'FULL' | 'HOLD'>('DEPOSIT');
 
   // Delete Order modal state
   const [orderToDelete, setOrderToDelete] = useState<CustomMadeOrder | null>(null);
@@ -125,15 +126,28 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
   const [editSizeMode, setEditSizeMode] = useState<'STANDARD' | 'CUSTOM'>('STANDARD');
   const [editStandardSize, setEditStandardSize] = useState('M');
   const [editMeasurements, setEditMeasurements] = useState<CustomOrderMeasurements>({});
+  const [editOrderItems, setEditOrderItems] = useState<CustomOrderItem[]>([]);
+  const [editTeamMembers, setEditTeamMembers] = useState<CustomOrderTeamMember[]>([]);
+  const [editBulkTeamPrice, setEditBulkTeamPrice] = useState<string>('');
   const [editTotalPrice, setEditTotalPrice] = useState<number>(0);
   const [editDepositAmount, setEditDepositAmount] = useState<number>(0);
+  const [editPaymentAction, setEditPaymentAction] = useState<'HOLD' | 'DEPOSIT' | 'FULL'>('HOLD');
+  const [editPaymentMethod, setEditPaymentMethod] = useState<'PROMPTPAY' | 'CASH'>('PROMPTPAY');
+  const [editCashTendered, setEditCashTendered] = useState<string>('');
+  const [isSavingEditedOrder, setIsSavingEditedOrder] = useState(false);
+  const [editPaymentSuccessOrder, setEditPaymentSuccessOrder] = useState<CustomMadeOrder | null>(null);
   const [editNotes, setEditNotes] = useState('');
 
   const updateEditMeasurement = (field: keyof CustomOrderMeasurements, val: string) => {
     setEditMeasurements(prev => ({ ...prev, [field]: val }));
   };
 
-  const handleStartEditOrder = (order: CustomMadeOrder) => {
+  const hasOrderAlreadyPaidDeposit = (order: CustomMadeOrder | null) => {
+    if (!order) return false;
+    return (order.depositAmount || 0) > 0 && order.status !== 'HOLD' && order.paymentType !== 'HOLD';
+  };
+
+  const handleStartEditOrder = (order: CustomMadeOrder, preferredAction?: 'HOLD' | 'DEPOSIT' | 'FULL') => {
     setEditingOrder(order);
     setEditCustomerName(order.customerName);
     setEditCustomerPhone(order.customerPhone);
@@ -147,9 +161,38 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
     setEditSizeMode(order.sizeMode || 'STANDARD');
     setEditStandardSize(order.standardSize || 'M');
     setEditMeasurements(order.measurements || order.items?.[0]?.measurements || {});
+
+    const clonedItems: CustomOrderItem[] = (order.items && order.items.length > 0)
+      ? order.items.map(it => ({ ...it, measurements: it.measurements ? { ...it.measurements } : undefined }))
+      : [];
+    setEditOrderItems(clonedItems);
+
+    const clonedMembers: CustomOrderTeamMember[] = (order.teamMembers && order.teamMembers.length > 0)
+      ? order.teamMembers.map(m => ({ ...m }))
+      : [];
+    setEditTeamMembers(clonedMembers);
+    setEditBulkTeamPrice('');
+
     setEditTotalPrice(order.totalPrice);
-    setEditDepositAmount(order.depositAmount);
     setEditNotes(order.notes || '');
+
+    const alreadyPaid = hasOrderAlreadyPaidDeposit(order);
+    if (alreadyPaid) {
+      setEditPaymentAction(order.paymentType === 'FULL' ? 'FULL' : 'DEPOSIT');
+      setEditDepositAmount(order.depositAmount);
+    } else {
+      const action = preferredAction || (order.status === 'HOLD' || order.paymentType === 'HOLD' ? 'HOLD' : 'DEPOSIT');
+      setEditPaymentAction(action);
+      if (action === 'FULL') {
+        setEditDepositAmount(order.totalPrice);
+      } else if (action === 'DEPOSIT') {
+        setEditDepositAmount(Math.round(order.totalPrice / 2));
+      } else {
+        setEditDepositAmount(0);
+      }
+      setEditPaymentMethod(order.depositPaymentMethod || 'PROMPTPAY');
+      setEditCashTendered(order.totalPrice > 0 ? String(action === 'FULL' ? order.totalPrice : Math.round(order.totalPrice / 2)) : '');
+    }
 
     setEditShippingPostalCode('');
     setEditShippingProvince('');
@@ -157,6 +200,80 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
     setEditShippingSubdistrict('');
     setEditShippingHouseDetails(order.shippingAddress || '');
     setEditSubdistrictOptions([]);
+  };
+
+  const syncEditTotalsFromNewTotal = (newTotal: number) => {
+    setEditTotalPrice(newTotal);
+    if (!hasOrderAlreadyPaidDeposit(editingOrder)) {
+      if (editPaymentAction === 'FULL') {
+        setEditDepositAmount(newTotal);
+      } else if (editPaymentAction === 'DEPOSIT') {
+        setEditDepositAmount(Math.round(newTotal / 2));
+      } else {
+        setEditDepositAmount(0);
+      }
+    }
+  };
+
+  const handleUpdateEditOrderItem = (idx: number, updates: Partial<CustomOrderItem>) => {
+    setEditOrderItems(prev => {
+      const next = [...prev];
+      const cur = next[idx];
+      if (!cur) return prev;
+      const qty = updates.qty !== undefined ? Math.max(1, updates.qty) : (cur.qty || 1);
+      const unitPrice = updates.unitPrice !== undefined ? Math.max(0, updates.unitPrice) : (cur.unitPrice || 0);
+      const lineTotal = qty * unitPrice;
+      next[idx] = { ...cur, ...updates, qty, unitPrice, lineTotal };
+      const newTotal = next.reduce((s, it) => s + (it.lineTotal ?? (it.qty * it.unitPrice)), 0);
+      syncEditTotalsFromNewTotal(newTotal);
+      if (idx === 0 && updates.itemDescription !== undefined && next.length === 1) {
+        setEditItemDescription(updates.itemDescription);
+      }
+      return next;
+    });
+  };
+
+  const handleUpdateEditTeamMember = (idx: number, updates: Partial<CustomOrderTeamMember>) => {
+    setEditTeamMembers(prev => {
+      const next = [...prev];
+      const cur = next[idx];
+      if (!cur) return prev;
+      const qty = updates.qty !== undefined ? Math.max(1, updates.qty) : (cur.qty || 1);
+      const unitPrice = updates.unitPrice !== undefined ? Math.max(0, updates.unitPrice) : (cur.unitPrice || 0);
+      const lineTotal = qty * unitPrice;
+      next[idx] = { ...cur, ...updates, qty, unitPrice, lineTotal };
+      const newTotal = next.reduce((s, m) => s + (m.lineTotal ?? (m.qty * m.unitPrice)), 0);
+      syncEditTotalsFromNewTotal(newTotal);
+      return next;
+    });
+  };
+
+  const handleApplyBulkTeamPrice = () => {
+    const p = Math.max(0, parseFloat(editBulkTeamPrice) || 0);
+    setEditTeamMembers(prev => {
+      const next = prev.map(m => ({
+        ...m,
+        unitPrice: p,
+        lineTotal: (m.qty || 1) * p
+      }));
+      const newTotal = next.reduce((s, m) => s + m.lineTotal, 0);
+      syncEditTotalsFromNewTotal(newTotal);
+      return next;
+    });
+  };
+
+  const handleEditPaymentActionChange = (action: 'HOLD' | 'DEPOSIT' | 'FULL') => {
+    setEditPaymentAction(action);
+    if (action === 'HOLD') {
+      setEditDepositAmount(0);
+    } else if (action === 'FULL') {
+      setEditDepositAmount(editTotalPrice);
+      setEditCashTendered(editTotalPrice > 0 ? String(editTotalPrice) : '');
+    } else {
+      const half = Math.round(editTotalPrice / 2);
+      setEditDepositAmount(half);
+      setEditCashTendered(half > 0 ? String(half) : '');
+    }
   };
 
   const handleEditPostalCodeChange = (zip: string) => {
@@ -213,65 +330,229 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
   const handleSaveEditedOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingOrder) return;
-    if (!editCustomerName.trim() || !editCustomerPhone.trim() || editTotalPrice <= 0) {
-      alert('กรุณากรอกชื่อลูกค้า, เบอร์โทรศัพท์ และยอดเงินสั่งผลิตให้ครบถ้วน');
+
+    const alreadyPaid = hasOrderAlreadyPaidDeposit(editingOrder);
+    const isCollectingPaymentNow = !alreadyPaid && (editPaymentAction === 'DEPOSIT' || editPaymentAction === 'FULL');
+
+    if (!editCustomerName.trim() || !editCustomerPhone.trim()) {
+      alert('กรุณากรอกชื่อลูกค้า และเบอร์โทรศัพท์ให้ครบถ้วน');
       return;
     }
 
-    const effectiveBalanceDue = Math.max(0, editTotalPrice - editDepositAmount);
-    const updatedItems = (editingOrder.items && editingOrder.items.length > 0)
-      ? editingOrder.items.map((it, idx) => idx === 0 ? {
-          ...it,
-          itemDescription: editItemDescription.trim(),
-          sizeMode: editSizeMode,
-          standardSize: editSizeMode === 'STANDARD' ? editStandardSize : undefined,
-          measurements: editSizeMode === 'CUSTOM' ? editMeasurements : undefined,
-          fabricType: editFabricType.trim() || undefined,
-          specialInstructions: editSpecialInstructions.trim() || undefined,
-          unitPrice: editTotalPrice,
-          lineTotal: editTotalPrice
-        } : it)
-      : [{
-          id: 'item-1',
-          categoryType: editingOrder.categoryType || 'SHIRT',
-          itemDescription: editItemDescription.trim(),
-          sizeMode: editSizeMode,
-          standardSize: editSizeMode === 'STANDARD' ? editStandardSize : undefined,
-          measurements: editSizeMode === 'CUSTOM' ? editMeasurements : undefined,
-          fabricType: editFabricType.trim() || undefined,
-          specialInstructions: editSpecialInstructions.trim() || undefined,
-          qty: editingOrder.qty || 1,
-          unitPrice: editTotalPrice,
-          lineTotal: editTotalPrice
-        }];
+    if ((alreadyPaid || isCollectingPaymentNow) && editTotalPrice <= 0) {
+      alert('กรุณาระบุยอดเงินสั่งผลิตรวมให้มากกว่า 0 บาท');
+      return;
+    }
 
-    const updatedOrder: CustomMadeOrder = {
-      ...editingOrder,
-      customerName: editCustomerName.trim(),
-      customerPhone: editCustomerPhone.trim(),
-      customerGender: editCustomerGender,
-      dueDate: editDueDate,
-      deliveryMethod: editDeliveryMethod,
-      shippingAddress: editDeliveryMethod === 'SHIPPING_ADDRESS' ? editShippingAddress.trim() : undefined,
-      itemDescription: editItemDescription.trim(),
-      fabricType: editFabricType.trim() || undefined,
-      specialInstructions: editSpecialInstructions.trim() || undefined,
-      sizeMode: editSizeMode,
-      standardSize: editSizeMode === 'STANDARD' ? editStandardSize : undefined,
-      measurements: editSizeMode === 'CUSTOM' ? editMeasurements : undefined,
-      totalPrice: editTotalPrice,
-      depositAmount: editDepositAmount,
-      balanceDue: effectiveBalanceDue,
-      notes: editNotes.trim(),
-      items: updatedItems
-    };
+    const effectiveDeposit = alreadyPaid
+      ? editDepositAmount
+      : isCollectingPaymentNow
+      ? (editPaymentAction === 'FULL' ? editTotalPrice : editDepositAmount)
+      : 0;
 
-    await db.customOrders.put(updatedOrder);
-    CloudSync.pushCustomOrder(updatedOrder);
-    SoundEffects.playSuccess();
-    setEditingOrder(null);
-    await loadOrders();
-    alert('บันทึกการแก้ไขข้อมูลใบสั่งตัดเรียบร้อยแล้ว');
+    if (isCollectingPaymentNow) {
+      if (effectiveDeposit <= 0) {
+        alert('กรุณาระบุยอดเงินรับชำระมากกว่า 0 บาท (หรือเลือก "พักไว้ก่อน / ยังไม่คิดเงิน")');
+        return;
+      }
+      if (!activeShift) {
+        alert('⚠️ ไม่สามารถรับชำระเงินและบันทึกยอดเข้ากะได้!\nเนื่องจาก "ยังไม่ได้เปิดกะทำงาน"\n\nกรุณาเปิดกะรับเงินก่อนครับ');
+        if (onOpenShiftRequired) onOpenShiftRequired();
+        return;
+      }
+    }
+
+    setIsSavingEditedOrder(true);
+    try {
+      const effectiveBalanceDue = Math.max(0, editTotalPrice - effectiveDeposit);
+
+      const isTeamOrder = editingOrder.orderType === 'TEAM' || editTeamMembers.length > 0;
+      const updatedTeamQty = isTeamOrder
+        ? editTeamMembers.reduce((s, m) => s + (m.qty || 1), 0)
+        : (editOrderItems.length > 0
+            ? editOrderItems.reduce((s, it) => s + (it.qty || 1), 0)
+            : (editingOrder.qty || 1));
+
+      let updatedItems: CustomOrderItem[] | undefined = editingOrder.items;
+      if (!isTeamOrder) {
+        if (editOrderItems.length > 0) {
+          updatedItems = editOrderItems.map((it, idx) =>
+            idx === 0
+              ? {
+                  ...it,
+                  itemDescription: editOrderItems.length === 1 ? editItemDescription.trim() : it.itemDescription,
+                  sizeMode: editSizeMode,
+                  standardSize: editSizeMode === 'STANDARD' ? editStandardSize : undefined,
+                  measurements: editSizeMode === 'CUSTOM' ? editMeasurements : undefined,
+                  fabricType: editFabricType.trim() || undefined,
+                  specialInstructions: editSpecialInstructions.trim() || undefined,
+                  unitPrice: editOrderItems.length === 1 ? Math.round(editTotalPrice / (it.qty || 1)) : it.unitPrice,
+                  lineTotal: editOrderItems.length === 1 ? editTotalPrice : (it.qty || 1) * (it.unitPrice || 0)
+                }
+              : it
+          );
+        } else {
+          updatedItems = [{
+            id: 'item-1',
+            categoryType: editingOrder.categoryType || 'SHIRT',
+            itemDescription: editItemDescription.trim(),
+            sizeMode: editSizeMode,
+            standardSize: editSizeMode === 'STANDARD' ? editStandardSize : undefined,
+            measurements: editSizeMode === 'CUSTOM' ? editMeasurements : undefined,
+            fabricType: editFabricType.trim() || undefined,
+            specialInstructions: editSpecialInstructions.trim() || undefined,
+            qty: editingOrder.qty || 1,
+            unitPrice: Math.round(editTotalPrice / (editingOrder.qty || 1)),
+            lineTotal: editTotalPrice
+          }];
+        }
+      }
+
+      const nextStatus: CustomMadeOrder['status'] = alreadyPaid
+        ? editingOrder.status
+        : isCollectingPaymentNow
+        ? (editingOrder.status === 'HOLD' ? 'PENDING_PRODUCTION' : editingOrder.status)
+        : 'HOLD';
+
+      const nextPaymentType: CustomMadeOrder['paymentType'] = alreadyPaid
+        ? editingOrder.paymentType
+        : editPaymentAction;
+
+      const updatedOrder: CustomMadeOrder = {
+        ...editingOrder,
+        customerName: editCustomerName.trim(),
+        customerPhone: editCustomerPhone.trim(),
+        customerGender: editCustomerGender,
+        dueDate: editDueDate,
+        deliveryMethod: editDeliveryMethod,
+        shippingAddress: editDeliveryMethod === 'SHIPPING_ADDRESS' ? editShippingAddress.trim() : undefined,
+        itemDescription: isTeamOrder
+          ? `${editingOrder.teamName || editItemDescription.trim()} (สั่งตัดทีม ${editTeamMembers.length} คน รวม ${updatedTeamQty} ตัว)`
+          : editItemDescription.trim(),
+        fabricType: editFabricType.trim() || undefined,
+        specialInstructions: editSpecialInstructions.trim() || undefined,
+        sizeMode: editSizeMode,
+        standardSize: editSizeMode === 'STANDARD' ? editStandardSize : undefined,
+        measurements: editSizeMode === 'CUSTOM' ? editMeasurements : undefined,
+        qty: updatedTeamQty,
+        totalPrice: editTotalPrice,
+        depositAmount: effectiveDeposit,
+        balanceDue: effectiveBalanceDue,
+        depositPaymentMethod: isCollectingPaymentNow ? editPaymentMethod : editingOrder.depositPaymentMethod,
+        paymentType: nextPaymentType,
+        status: nextStatus,
+        notes: editNotes.trim(),
+        items: updatedItems,
+        teamMembers: isTeamOrder ? editTeamMembers : editingOrder.teamMembers
+      };
+
+      await db.customOrders.put(updatedOrder);
+      CloudSync.pushCustomOrder(updatedOrder);
+
+      if (isCollectingPaymentNow && activeShift && effectiveDeposit > 0) {
+        const cashierId = currentUser?.id || activeShift.cashierId;
+        const cashierName = currentUser?.name || activeShift.cashierName;
+        const shiftId = activeShift.id;
+        const isCash = editPaymentMethod === 'CASH';
+
+        const updatedShift: Shift = {
+          ...activeShift,
+          totalCashSales: (activeShift.totalCashSales || 0) + (isCash ? effectiveDeposit : 0),
+          totalPromptPaySales: (activeShift.totalPromptPaySales || 0) + (!isCash ? effectiveDeposit : 0),
+          totalTransactions: (activeShift.totalTransactions || 0) + 1
+        };
+        await db.shifts.put(updatedShift);
+        CloudSync.pushShift(updatedShift);
+        if (onShiftUpdated) onShiftUpdated();
+
+        const billItems = isTeamOrder && editTeamMembers.length > 0
+          ? editTeamMembers.map((m, idx) => ({
+              variantId: `custom-team-${updatedOrder.id}-${idx}`,
+              productName: `[สั่งตัดทีม: ${updatedOrder.teamName || updatedOrder.customerName}] ${m.name || `สมาชิก #${idx + 1}`}`,
+              sku: `${updatedOrder.orderNo}-M${idx + 1}`,
+              barcode: updatedOrder.orderNo,
+              attributes: {
+                'ประเภท': 'สั่งตัดเป็นทีม',
+                'สมาชิก': m.name || '-',
+                'หมายเหตุ': m.notes || '-'
+              },
+              qty: m.qty || 1,
+              unitPrice: editPaymentAction === 'FULL'
+                ? (m.unitPrice || 0)
+                : (editTotalPrice > 0 ? Math.round((((m.unitPrice || 0) * (m.qty || 1)) / editTotalPrice) * effectiveDeposit) : 0),
+              costPrice: 0,
+              lineTotal: editPaymentAction === 'FULL'
+                ? (m.lineTotal || (m.qty * m.unitPrice))
+                : (editTotalPrice > 0 ? Math.round(((m.lineTotal || (m.qty * m.unitPrice)) / editTotalPrice) * effectiveDeposit) : 0)
+            }))
+          : (updatedItems || []).map((it, idx) => ({
+              variantId: `custom-order-${updatedOrder.id}-${idx}`,
+              productName: `[สั่งตัด] ${it.itemDescription || updatedOrder.itemDescription}${it.sizeMode === 'STANDARD' && it.standardSize ? ` (${it.standardSize})` : ''}`,
+              sku: `${updatedOrder.orderNo}-${idx + 1}`,
+              barcode: updatedOrder.orderNo,
+              attributes: {
+                'ประเภท': it.categoryType || 'SHIRT',
+                'ไซส์': it.sizeMode === 'STANDARD' ? (it.standardSize || 'M') : 'วัดตัวเฉพาะบุคคล',
+                'ผ้า': it.fabricType || '-'
+              },
+              qty: it.qty || 1,
+              unitPrice: editPaymentAction === 'FULL'
+                ? (it.unitPrice || 0)
+                : (editTotalPrice > 0 ? Math.round((((it.unitPrice || 0) * (it.qty || 1)) / editTotalPrice) * effectiveDeposit) : 0),
+              costPrice: 0,
+              lineTotal: editPaymentAction === 'FULL'
+                ? (it.lineTotal || 0)
+                : (editTotalPrice > 0 ? Math.round(((it.lineTotal || 0) / editTotalPrice) * effectiveDeposit) : 0)
+            }));
+
+        const depositBill: Order = {
+          id: `ord-dep-${Date.now()}`,
+          localOrderId: `${editPaymentAction === 'FULL' ? 'FULL' : 'DEP'}-${updatedOrder.orderNo}`,
+          timestamp: new Date().toISOString(),
+          cashierId,
+          cashierName,
+          shiftId,
+          customerId: updatedOrder.customerId,
+          customerName: updatedOrder.customerName,
+          customerGender: updatedOrder.customerGender,
+          branch: activeShift.branch || 'SHOP',
+          items: billItems,
+          subtotal: effectiveDeposit,
+          promoDiscount: 0,
+          netTotal: effectiveDeposit,
+          payments: [{
+            method: isCash ? 'CASH' : 'PROMPTPAY',
+            amount: effectiveDeposit
+          }],
+          cashReceived: isCash ? (parseFloat(editCashTendered) || effectiveDeposit) : undefined,
+          changeGiven: isCash ? Math.max(0, (parseFloat(editCashTendered) || effectiveDeposit) - effectiveDeposit) : 0,
+          status: 'COMPLETED',
+          isSynced: false
+        };
+
+        await db.orders.add(depositBill);
+        CloudSync.pushOrder(depositBill);
+
+        SoundEffects.playSuccess();
+        setEditingOrder(null);
+        setEditPaymentSuccessOrder(updatedOrder);
+        await loadOrders();
+      } else {
+        SoundEffects.playSuccess();
+        setEditingOrder(null);
+        await loadOrders();
+        alert(
+          !alreadyPaid && editPaymentAction === 'HOLD'
+            ? `⏸️ บันทึกข้อมูลใบสั่งตัด ${updatedOrder.orderNo} (พักไว้ / รอชำระ) เรียบร้อยแล้ว`
+            : 'บันทึกการแก้ไขข้อมูลใบสั่งตัดเรียบร้อยแล้ว'
+        );
+      }
+    } catch (err: any) {
+      console.error('Failed to save edited custom order', err);
+      alert(`เกิดข้อผิดพลาดในการบันทึก: ${err.message}`);
+    } finally {
+      setIsSavingEditedOrder(false);
+    }
   };
 
   // Measurement detail modal
@@ -291,10 +572,66 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
     } else {
       setSelectedOrderForSettlement(null);
       setSettlementSuccessOrder(null);
+      setEditPaymentSuccessOrder(null);
+      setEditingOrder(null);
       setViewingMeasurementOrder(null);
       setSearchTerm('');
     }
   }, [isOpen, initialSelectedOrder]);
+
+  // Synchronize with Customer-Facing Dual Screen during edit-order payment
+  useEffect(() => {
+    if (!isOpen || !editingOrder) return;
+    if (hasOrderAlreadyPaidDeposit(editingOrder)) return;
+    if (editPaymentAction === 'HOLD') return;
+
+    const payAmount = editPaymentAction === 'FULL' ? editTotalPrice : editDepositAmount;
+    const promptPayPayload = (settings?.promptPayId && payAmount > 0)
+      ? PromptPayService.generatePayload(settings.promptPayId, payAmount)
+      : '';
+    const qrImageUrl = promptPayPayload
+      ? PromptPayService.getQrImageUrl(promptPayPayload, 260)
+      : '';
+
+    DualMonitorSync.broadcast({
+      cart: [],
+      subtotal: editTotalPrice,
+      promoDiscount: 0,
+      netTotal: payAmount,
+      upsellPrompts: [],
+      theme: settings?.customerScreenTheme,
+      welcomeTitle: settings?.welcomeTitle,
+      welcomeSubtitle: settings?.welcomeSubtitle,
+      welcomeImageUrl: settings?.welcomeImageUrl,
+      thankYouMessage: settings?.thankYouMessage,
+      customOrderPayment: {
+        orderNo: editingOrder.orderNo,
+        customerName: editCustomerName.trim() || editingOrder.customerName,
+        customerPhone: editCustomerPhone.trim() || editingOrder.customerPhone,
+        itemDescription: editItemDescription.trim() || editingOrder.itemDescription,
+        totalAmount: editTotalPrice,
+        depositAmount: payAmount,
+        balanceDue: Math.max(0, editTotalPrice - payAmount),
+        dueDate: editDueDate || editingOrder.dueDate,
+        qrImageUrl: qrImageUrl,
+        promptPayId: settings?.promptPayId,
+        paymentMethod: editPaymentMethod,
+        status: 'PENDING_DEPOSIT'
+      }
+    });
+  }, [
+    isOpen,
+    editingOrder,
+    editPaymentAction,
+    editPaymentMethod,
+    editTotalPrice,
+    editDepositAmount,
+    editCustomerName,
+    editCustomerPhone,
+    editItemDescription,
+    editDueDate,
+    settings
+  ]);
 
   // Synchronize with Customer-Facing Dual Screen during balance settlement
   useEffect(() => {
@@ -353,15 +690,15 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
   // AR (Accounts Receivable / ลูกหนี้การค้า) calculations
   const todayStr = new Date().toISOString().slice(0, 10);
   const totalArAmount = orders
-    .filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED')
+    .filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED' && o.status !== 'HOLD')
     .reduce((sum, o) => sum + o.balanceDue, 0);
-  const totalArCount = orders.filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED').length;
-  const overdueArCount = orders.filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED' && o.dueDate && o.dueDate < todayStr).length;
+  const totalArCount = orders.filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED' && o.status !== 'HOLD').length;
+  const overdueArCount = orders.filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED' && o.status !== 'HOLD' && o.dueDate && o.dueDate < todayStr).length;
 
   // Filter orders
   const filteredOrders = orders.filter(o => {
     if (statusFilter === 'AR') {
-      if (o.balanceDue <= 0 || o.status === 'CANCELLED') return false;
+      if (o.balanceDue <= 0 || o.status === 'CANCELLED' || o.status === 'HOLD') return false;
     } else if (statusFilter !== 'ALL' && o.status !== statusFilter) {
       return false;
     }
@@ -376,6 +713,7 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
   });
 
   // Status counts
+  const holdCount = orders.filter(o => o.status === 'HOLD').length;
   const pendingCount = orders.filter(o => o.status === 'PENDING_PRODUCTION').length;
   const inProdCount = orders.filter(o => o.status === 'IN_PRODUCTION').length;
   const readyCount = orders.filter(o => o.status === 'READY_FOR_PICKUP').length;
@@ -805,8 +1143,11 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
       meas.thigh || meas.crotch || meas.legOpening || meas.customDimension
     );
 
-    const printAmount = order.balanceDue > 0 ? order.balanceDue : (order.depositAmount > 0 ? order.depositAmount : order.totalPrice);
-    const printPromptPayPayload = settings?.promptPayId
+    const isHoldOrder = order.status === 'HOLD' || order.paymentType === 'HOLD';
+    const printAmount = isHoldOrder
+      ? (order.totalPrice > 0 ? order.totalPrice : 0)
+      : (order.balanceDue > 0 ? order.balanceDue : (order.depositAmount > 0 ? order.depositAmount : order.totalPrice));
+    const printPromptPayPayload = (!isHoldOrder && settings?.promptPayId && printAmount > 0)
       ? PromptPayService.generatePayload(settings.promptPayId, printAmount)
       : '';
     const printQrUrl = printPromptPayPayload
@@ -929,7 +1270,7 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
             <div><b>ผู้ออกใบสั่ง:</b> ${order.staffName} (สาขาหน้าร้าน)</div>
             <div><b>กำหนดส่งมอบ / นัดรับ:</b> <span style="font-size: 11.5px; font-weight: 800; color: #b45309;">${order.dueDate ? `${new Date(order.dueDate).toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric' })} (${order.dueDate.split('-').reverse().join('/')})` : '-'}</span></div>
             <div><b>ประเภทสินค้า:</b> ${CATEGORY_OPTIONS.find(c => c.id === order.categoryType)?.label || 'สั่งตัดพิเศษ'}</div>
-            <div><b>ช่องทางชำระมัดจำ:</b> ${order.depositPaymentMethod === 'PROMPTPAY' ? 'สแกนโอน PromptPay QR' : 'เงินสด'}</div>
+            <div><b>สถานะการชำระเงิน:</b> ${isHoldOrder ? '⏸️ พักบิลไว้ก่อน (รอสรุปราคา / ยังไม่คิดเงิน)' : (order.depositPaymentMethod === 'PROMPTPAY' ? 'สแกนโอน PromptPay QR' : 'เงินสด')}</div>
           </div>
         </td>
       </tr>
@@ -1188,7 +1529,13 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
     <table style="width: 100%; border-collapse: collapse; margin-bottom: 15px;">
       <tr>
         <td style="width: 52%; vertical-align: middle; padding-right: 15px;">
-          ${printQrUrl ? `
+          ${isHoldOrder ? `
+            <div style="background: #eef2ff; border: 1.5px dashed #6366f1; border-radius: 8px; padding: 10px 12px; font-size: 10.5px; color: #312e81;">
+              <div style="font-weight: 800; font-size: 11px; margin-bottom: 3px;">⏸️ พักบิลไว้ก่อน / รอสรุปราคา (HOLD)</div>
+              <div>• บันทึกข้อมูลการวัดตัวและรายละเอียดเรียบร้อยแล้ว</div>
+              <div>• ยังไม่มีการรับชำระเงิน (สามารถแจ้งราคาและรับชำระภายหลังได้)</div>
+            </div>
+          ` : printQrUrl ? `
             <div style="background: #f8fafc; border: 1.5px solid #cbd5e1; border-radius: 8px; padding: 10px 12px; display: flex; align-items: center; gap: 12px;">
               <img src="${printQrUrl}" style="width: 90px; height: 90px; object-fit: contain; border-radius: 6px; border: 1px solid #cbd5e1; background: #ffffff; padding: 3px;" alt="PromptPay QR" />
               <div style="flex: 1;">
@@ -1216,16 +1563,18 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
           <table class="summary-table">
             <tr>
               <td>ยอดรวมทั้งสิ้น (Total):</td>
-              <td style="text-align: right; font-weight: 700;">฿${order.totalPrice.toLocaleString()}</td>
+              <td style="text-align: right; font-weight: 700;">${order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()}` : '<span style="color:#4f46e5;">รอสรุปราคา</span>'}</td>
             </tr>
-            <tr style="color: #15803d;">
-              <td><b>${order.balanceDue <= 0 ? '✓ ชำระเต็มจำนวนแล้ว (100%):' : 'เงินมัดจำที่ชำระแล้ว:'}</b></td>
+            <tr style="color: ${isHoldOrder ? '#4f46e5' : '#15803d'};">
+              <td><b>${isHoldOrder ? '⏸️ พักบิลไว้ (ยังไม่คิดเงิน):' : order.balanceDue <= 0 ? '✓ ชำระเต็มจำนวนแล้ว (100%):' : 'เงินมัดจำที่ชำระแล้ว:'}</b></td>
               <td style="text-align: right; font-weight: 700;">฿${order.depositAmount.toLocaleString()}</td>
             </tr>
-            <tr class="total-row" style="color: ${order.balanceDue <= 0 ? '#15803d' : '#b91c1c'};">
+            <tr class="total-row" style="color: ${isHoldOrder ? '#4f46e5' : order.balanceDue <= 0 ? '#15803d' : '#b91c1c'};">
               <td style="font-weight: 700;">ยอดค้างชำระคงเหลือ (Balance Due):</td>
               <td style="text-align: right; font-weight: 800;">
-                ${order.balanceDue <= 0 ? '฿0 (ชำระครบถ้วน)' : `฿${order.balanceDue.toLocaleString()}`}
+                ${isHoldOrder
+                  ? (order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()} (รอชำระ)` : 'รอสรุปราคา')
+                  : (order.balanceDue <= 0 ? '฿0 (ชำระครบถ้วน)' : `฿${order.balanceDue.toLocaleString()}`)}
               </td>
             </tr>
           </table>
@@ -1539,6 +1888,19 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setStatusFilter('HOLD')}
+              className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition border flex items-center gap-1 ${
+                statusFilter === 'HOLD'
+                  ? 'bg-indigo-600 text-white border-indigo-400 shadow-sm'
+                  : holdCount > 0
+                  ? 'bg-indigo-950/60 text-indigo-200 border-indigo-500/50 hover:bg-indigo-900/60'
+                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-750'
+              }`}
+            >
+              <span>⏸️ พักไว้/รอราคา ({holdCount})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setStatusFilter('PENDING_PRODUCTION')}
               className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition border ${
                 statusFilter === 'PENDING_PRODUCTION'
@@ -1645,7 +2007,8 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {filteredOrders.map(order => {
-                const isPaidFull = order.balanceDue <= 0 || order.status === 'COMPLETED';
+                const isHold = order.status === 'HOLD' || order.paymentType === 'HOLD';
+                const isPaidFull = !isHold && ((order.totalPrice > 0 && order.balanceDue <= 0) || order.status === 'COMPLETED');
                 const isReady = order.status === 'READY_FOR_PICKUP';
                 const isPending = order.status === 'PENDING_PRODUCTION';
                 const isInProd = order.status === 'IN_PRODUCTION';
@@ -1653,13 +2016,15 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                 // Due date urgency check
                 const todayStr = new Date().toISOString().slice(0, 10);
                 const isDueToday = order.dueDate === todayStr;
-                const isOverdue = order.dueDate < todayStr && !isPaidFull;
+                const isOverdue = !isHold && order.dueDate < todayStr && !isPaidFull;
 
                 return (
                   <div 
                     key={order.id}
                     className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between transition-all ${
-                      isPaidFull 
+                      isHold
+                        ? 'bg-indigo-950/25 border-indigo-500/50 ring-1 ring-indigo-500/30'
+                        : isPaidFull 
                         ? 'bg-slate-950/40 border-slate-800' 
                         : isOverdue 
                         ? 'bg-rose-950/20 border-rose-500/50 ring-1 ring-rose-500/30' 
@@ -1681,12 +2046,14 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                               </span>
                             )}
                             <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                              isHold ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50' :
                               order.status === 'COMPLETED' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
                               order.status === 'READY_FOR_PICKUP' ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 animate-pulse' :
                               order.status === 'IN_PRODUCTION' ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' :
                               'bg-amber-500/20 text-amber-300 border-amber-500/40'
                             }`}>
-                              {order.status === 'COMPLETED' ? '✓ ส่งมอบแล้ว' :
+                              {isHold ? '⏸️ พักไว้ / รอราคา' :
+                               order.status === 'COMPLETED' ? '✓ ส่งมอบแล้ว' :
                                order.status === 'READY_FOR_PICKUP' ? '✨ พร้อมรับสินค้า' :
                                order.status === 'IN_PRODUCTION' ? '🧵 กำลังตัดเย็บ' : '⏳ รอดำเนินการ'}
                             </span>
@@ -1771,27 +2138,46 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                       <div className="p-2.5 bg-slate-900/60 rounded-xl border border-slate-800 text-xs space-y-1">
                         <div className="flex justify-between text-slate-400 text-[11px]">
                           <span>ยอดสั่งผลิตรวม:</span>
-                          <span className="font-mono text-slate-200">฿{order.totalPrice.toLocaleString()}</span>
+                          <span className="font-mono text-slate-200">
+                            {order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()}` : 'รอสรุปราคา'}
+                          </span>
                         </div>
-                        {order.paymentType === 'FULL' || order.depositAmount >= order.totalPrice ? (
-                          <div className="flex justify-between text-emerald-400 text-[11px]">
-                            <span>สถานะการชำระ:</span>
-                            <span className="font-mono font-bold">✓ ชำระเต็ม 100% ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
-                          </div>
+                        {isHold ? (
+                          <>
+                            <div className="flex justify-between text-indigo-300 text-[11px]">
+                              <span>สถานะการชำระ:</span>
+                              <span className="font-bold">⏸️ พักบิลไว้ก่อน (ยังไม่คิดเงินเข้ากะ)</span>
+                            </div>
+                            <div className="flex justify-between items-baseline pt-1 border-t border-slate-800 font-bold">
+                              <span className="text-indigo-300">ยอดที่ต้องดำเนินการ:</span>
+                              <span className="text-sm font-mono font-black text-indigo-300">
+                                {order.totalPrice > 0 ? `รอรับชำระ ฿${order.totalPrice.toLocaleString()}` : 'รอใส่ราคา & คิดเงิน'}
+                              </span>
+                            </div>
+                          </>
                         ) : (
-                          <div className="flex justify-between text-emerald-400 text-[11px]">
-                            <span>เงินมัดจำ (ชำระแล้ว):</span>
-                            <span className="font-mono font-bold">฿{order.depositAmount.toLocaleString()} ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
-                          </div>
+                          <>
+                            {order.paymentType === 'FULL' || (order.totalPrice > 0 && order.depositAmount >= order.totalPrice) ? (
+                              <div className="flex justify-between text-emerald-400 text-[11px]">
+                                <span>สถานะการชำระ:</span>
+                                <span className="font-mono font-bold">✓ ชำระเต็ม 100% ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
+                              </div>
+                            ) : (
+                              <div className="flex justify-between text-emerald-400 text-[11px]">
+                                <span>เงินมัดจำ (ชำระแล้ว):</span>
+                                <span className="font-mono font-bold">฿{order.depositAmount.toLocaleString()} ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
+                              </div>
+                            )}
+                            <div className="flex justify-between items-baseline pt-1 border-t border-slate-800 font-bold">
+                              <span className={isPaidFull ? 'text-emerald-400' : 'text-rose-400'}>
+                                {isPaidFull ? '✓ ชำระครบถ้วน 100%' : 'ยอดค้างชำระคงเหลือ:'}
+                              </span>
+                              <span className={`text-base font-mono font-black ${isPaidFull ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                ฿{order.balanceDue.toLocaleString()}
+                              </span>
+                            </div>
+                          </>
                         )}
-                        <div className="flex justify-between items-baseline pt-1 border-t border-slate-800 font-bold">
-                          <span className={isPaidFull ? 'text-emerald-400' : 'text-rose-400'}>
-                            {isPaidFull ? '✓ ชำระครบถ้วน 100%' : 'ยอดค้างชำระคงเหลือ:'}
-                          </span>
-                          <span className={`text-base font-mono font-black ${isPaidFull ? 'text-emerald-400' : 'text-rose-400'}`}>
-                            ฿{order.balanceDue.toLocaleString()}
-                          </span>
-                        </div>
                       </div>
                     </div>
 
@@ -1800,7 +2186,9 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                       {/* Status pipeline selector */}
                       <div className="flex items-center gap-1 text-[10px]">
                         <span className="text-slate-400 text-[9px] mr-1">สถานะงาน:</span>
-                        {order.status !== 'COMPLETED' ? (
+                        {isHold ? (
+                          <span className="text-indigo-300 font-bold">⏸️ พักไว้รอสรุปราคา / รอรับชำระเงินเข้ากะ</span>
+                        ) : order.status !== 'COMPLETED' ? (
                           <>
                             <button
                               type="button"
@@ -1832,7 +2220,7 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                           type="button"
                           onClick={() => handleStartEditOrder(order)}
                           className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition border border-slate-700 shadow-xs"
-                          title="แก้ไขรายละเอียดใบสั่งตัด / ที่อยู่จัดส่ง / ยอดเงิน"
+                          title="แก้ไขรายละเอียดใบสั่งตัด / ใส่ราคา / ที่อยู่จัดส่ง"
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                           <span>✏️ แก้ไข</span>
@@ -1853,8 +2241,9 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                           onClick={() => {
                             setReceiptOrder(order);
                             setReceiptPhase(
+                              isHold ? 'HOLD' :
                               order.status === 'COMPLETED' ? 'FINAL_PICKUP' :
-                              (order.paymentType === 'FULL' || order.depositAmount >= order.totalPrice ? 'FULL' : 'DEPOSIT')
+                              (order.paymentType === 'FULL' || (order.totalPrice > 0 && order.depositAmount >= order.totalPrice) ? 'FULL' : 'DEPOSIT')
                             );
                             setIsReceiptModalOpen(true);
                           }}
@@ -1887,7 +2276,16 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
 
                       {/* Main Action Buttons */}
                       <div className="flex items-center gap-2 pt-0.5">
-                        {order.balanceDue > 0 ? (
+                        {isHold ? (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditOrder(order, 'DEPOSIT')}
+                            className="flex-1 py-2 px-3 bg-gradient-to-r from-indigo-600 to-violet-700 hover:from-indigo-700 hover:to-violet-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-lg transition active:scale-95"
+                          >
+                            <CreditCard className="w-3.5 h-3.5" />
+                            <span>💰 ใส่ราคา &amp; คิดเงินเข้ากะ (พิมพ์ให้ลูกค้า)</span>
+                          </button>
+                        ) : order.balanceDue > 0 ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -2413,10 +2811,12 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                   type="button"
                   onClick={() => {
                     const o = viewingMeasurementOrder;
+                    const isHoldO = o.status === 'HOLD' || o.paymentType === 'HOLD';
                     setReceiptOrder(o);
                     setReceiptPhase(
+                      isHoldO ? 'HOLD' :
                       o.status === 'COMPLETED' ? 'FINAL_PICKUP' :
-                      (o.paymentType === 'FULL' || o.depositAmount >= o.totalPrice ? 'FULL' : 'DEPOSIT')
+                      (o.paymentType === 'FULL' || (o.totalPrice > 0 && o.depositAmount >= o.totalPrice) ? 'FULL' : 'DEPOSIT')
                     );
                     setIsReceiptModalOpen(true);
                   }}
@@ -2439,7 +2839,20 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                   <span>✏️ แก้ไขข้อมูล</span>
                 </button>
 
-                {viewingMeasurementOrder.balanceDue > 0 && (
+                {(viewingMeasurementOrder.status === 'HOLD' || viewingMeasurementOrder.paymentType === 'HOLD') ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const o = viewingMeasurementOrder;
+                      setViewingMeasurementOrder(null);
+                      handleStartEditOrder(o, 'DEPOSIT');
+                    }}
+                    className="px-3 py-1.5 bg-gradient-to-r from-indigo-600 to-violet-700 hover:from-indigo-700 hover:to-violet-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition shadow"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>💰 ใส่ราคา &amp; คิดเงินเข้ากะ</span>
+                  </button>
+                ) : viewingMeasurementOrder.balanceDue > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -2529,7 +2942,17 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
               </div>
               <button
                 type="button"
-                onClick={() => setEditingOrder(null)}
+                onClick={() => {
+                  setEditingOrder(null);
+                  DualMonitorSync.broadcast({
+                    cart: [],
+                    subtotal: 0,
+                    promoDiscount: 0,
+                    netTotal: 0,
+                    upsellPrompts: [],
+                    customOrderPayment: null
+                  });
+                }}
                 className="text-slate-400 hover:text-white p-1 rounded-lg"
               >
                 ✕
@@ -2977,48 +3400,354 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                 )}
               </div>
 
-              {/* Price & Deposit Adjustment */}
-              <div className="p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800 space-y-3">
-                <span className="font-bold text-amber-300 block">ยอดเงินและการชำระ:</span>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-300 mb-1">ยอดรวมทั้งสิ้น (บาท) *</label>
-                    <input
-                      type="number"
-                      min={1}
-                      required
-                      value={editTotalPrice === 0 ? '' : editTotalPrice}
-                      onChange={e => {
-                        const val = parseInt(e.target.value, 10) || 0;
-                        setEditTotalPrice(val);
-                      }}
-                      className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-amber-400 font-mono font-bold"
-                    />
+              {/* Team Members / Multi-Item Pricing Section */}
+              {(editingOrder.orderType === 'TEAM' || editTeamMembers.length > 0) ? (
+                <div className="p-3.5 bg-slate-950/80 rounded-2xl border border-emerald-500/30 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                    <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                      <Users className="w-4 h-4" />
+                      <span>แก้ไขรายการและราคาสมาชิกในทีม ({editTeamMembers.length} ท่าน):</span>
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        value={editBulkTeamPrice}
+                        onChange={e => setEditBulkTeamPrice(e.target.value)}
+                        placeholder="ราคา/ตัว ทั้งทีม"
+                        className="w-28 px-2.5 py-1 bg-slate-800 border border-slate-700 rounded-lg text-xs text-amber-300 font-mono font-bold"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleApplyBulkTeamPrice}
+                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold whitespace-nowrap transition"
+                      >
+                        ใช้ราคานี้ทุกแถว
+                      </button>
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-300 mb-1">เงินมัดจำที่รับแล้ว (บาท) *</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={editTotalPrice}
-                      required
-                      value={editDepositAmount === 0 ? '' : editDepositAmount}
-                      onChange={e => {
-                        const val = parseInt(e.target.value, 10) || 0;
-                        setEditDepositAmount(val);
-                      }}
-                      className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-emerald-400 font-mono font-bold"
-                    />
-                  </div>
-                </div>
 
-                <div className="flex justify-between items-center p-2.5 bg-slate-900 rounded-xl border border-slate-800 text-xs">
-                  <span className="font-bold text-rose-300">ยอดค้างชำระคงเหลือ (Balance Due):</span>
-                  <span className="font-mono font-black text-rose-400 text-base">
-                    ฿{Math.max(0, editTotalPrice - editDepositAmount).toLocaleString()}
-                  </span>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-900 text-slate-300 font-bold border-b border-slate-800">
+                        <tr>
+                          <th className="p-2 text-center w-8">#</th>
+                          <th className="p-2">ชื่อสมาชิก</th>
+                          <th className="p-2">สัดส่วน/หมายเหตุ</th>
+                          <th className="p-2 text-center w-16">จำนวน</th>
+                          <th className="p-2 text-right w-24">ราคา/ตัว</th>
+                          <th className="p-2 text-right w-24">รวมเงิน</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60">
+                        {editTeamMembers.map((m, idx) => (
+                          <tr key={m.id || idx}>
+                            <td className="p-1.5 text-center font-mono text-slate-400">{idx + 1}</td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={m.name}
+                                onChange={e => handleUpdateEditTeamMember(idx, { name: e.target.value })}
+                                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white"
+                              />
+                            </td>
+                            <td className="p-1.5">
+                              <input
+                                type="text"
+                                value={m.notes || ''}
+                                onChange={e => handleUpdateEditTeamMember(idx, { notes: e.target.value })}
+                                className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded-lg text-xs text-slate-200"
+                              />
+                            </td>
+                            <td className="p-1.5 text-center">
+                              <input
+                                type="number"
+                                min={1}
+                                value={m.qty || 1}
+                                onChange={e => handleUpdateEditTeamMember(idx, { qty: parseInt(e.target.value, 10) || 1 })}
+                                className="w-14 px-1.5 py-1 bg-slate-800 border border-slate-700 rounded-lg text-xs text-center font-mono text-white"
+                              />
+                            </td>
+                            <td className="p-1.5 text-right">
+                              <input
+                                type="number"
+                                min={0}
+                                value={m.unitPrice === 0 ? '' : m.unitPrice}
+                                onFocus={e => e.target.select()}
+                                onChange={e => handleUpdateEditTeamMember(idx, { unitPrice: parseFloat(e.target.value) || 0 })}
+                                placeholder="0"
+                                className="w-20 px-2 py-1 bg-slate-800 border border-amber-500/40 rounded-lg text-xs text-right font-mono font-bold text-amber-300"
+                              />
+                            </td>
+                            <td className="p-1.5 text-right font-mono font-bold text-emerald-400">
+                              ฿{(m.lineTotal ?? (m.qty * m.unitPrice)).toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
+              ) : editOrderItems.length > 1 && (
+                <div className="p-3.5 bg-slate-950/80 rounded-2xl border border-amber-500/30 space-y-2.5">
+                  <span className="font-bold text-amber-300 block">แก้ไขราคาและจำนวนแยกตามรายการ ({editOrderItems.length} รายการ):</span>
+                  <div className="space-y-2">
+                    {editOrderItems.map((it, idx) => (
+                      <div key={it.id || idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center bg-slate-900 p-2 rounded-xl border border-slate-800">
+                        <div className="sm:col-span-5">
+                          <label className="block text-[10px] text-slate-400 mb-0.5">รายการ #{idx + 1}</label>
+                          <input
+                            type="text"
+                            value={it.itemDescription}
+                            onChange={e => handleUpdateEditOrderItem(idx, { itemDescription: e.target.value })}
+                            className="w-full px-2.5 py-1 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-2">
+                          <label className="block text-[10px] text-slate-400 mb-0.5">จำนวน</label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={it.qty || 1}
+                            onChange={e => handleUpdateEditOrderItem(idx, { qty: parseInt(e.target.value, 10) || 1 })}
+                            className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded-lg text-xs text-center font-mono text-white"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <label className="block text-[10px] text-slate-400 mb-0.5">ราคา/หน่วย (฿)</label>
+                          <input
+                            type="number"
+                            min={0}
+                            value={it.unitPrice === 0 ? '' : it.unitPrice}
+                            onFocus={e => e.target.select()}
+                            onChange={e => handleUpdateEditOrderItem(idx, { unitPrice: parseFloat(e.target.value) || 0 })}
+                            placeholder="0"
+                            className="w-full px-2.5 py-1 bg-slate-800 border border-amber-500/40 rounded-lg text-xs text-right font-mono font-bold text-amber-300"
+                          />
+                        </div>
+                        <div className="sm:col-span-2 text-right">
+                          <label className="block text-[10px] text-slate-400 mb-0.5">รวม</label>
+                          <div className="font-mono font-bold text-emerald-400">
+                            ฿{(it.lineTotal ?? (it.qty * it.unitPrice)).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Price, Hold Action & Shift Payment Section */}
+              {(() => {
+                const alreadyPaid = hasOrderAlreadyPaidDeposit(editingOrder);
+                const payAmountNow = editPaymentAction === 'FULL' ? editTotalPrice : editDepositAmount;
+                const editPromptPayPayload = (!alreadyPaid && editPaymentAction !== 'HOLD' && editPaymentMethod === 'PROMPTPAY' && settings?.promptPayId && payAmountNow > 0)
+                  ? PromptPayService.generatePayload(settings.promptPayId, payAmountNow)
+                  : '';
+                const editQrUrl = editPromptPayPayload
+                  ? PromptPayService.getQrImageUrl(editPromptPayPayload, 220)
+                  : '';
+
+                return (
+                  <div className="p-3.5 bg-slate-950/80 rounded-2xl border border-slate-800 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <span className="font-bold text-amber-300">ยอดเงินและการคิดเงินเข้ากะ:</span>
+                      {!alreadyPaid && (
+                        <div className="flex flex-wrap bg-slate-800 p-0.5 rounded-xl border border-slate-700 text-[11px] gap-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleEditPaymentActionChange('HOLD')}
+                            className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                              editPaymentAction === 'HOLD'
+                                ? 'bg-indigo-600 text-white shadow'
+                                : 'text-slate-400 hover:text-indigo-300'
+                            }`}
+                          >
+                            ⏸️ พักไว้ก่อน (ยังไม่คิดเงิน)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditPaymentActionChange('DEPOSIT')}
+                            className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                              editPaymentAction === 'DEPOSIT'
+                                ? 'bg-amber-600 text-white shadow'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            💳 รับมัดจำ (รวมกะ)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditPaymentActionChange('FULL')}
+                            className={`px-2.5 py-1 rounded-lg font-bold transition ${
+                              editPaymentAction === 'FULL'
+                                ? 'bg-emerald-600 text-white shadow'
+                                : 'text-slate-400 hover:text-white'
+                            }`}
+                          >
+                            ✓ จ่ายเต็ม 100% (รวมกะ)
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {!alreadyPaid && editPaymentAction !== 'HOLD' && !activeShift && (
+                      <div className="p-2.5 bg-rose-500/20 border border-rose-500/50 rounded-xl text-rose-200 text-[11px] flex items-center justify-between gap-2">
+                        <span>⚠️ ยังไม่ได้เปิดกะทำงาน กรุณาเปิดกะก่อนกดรับชำระเงินเข้ากะ</span>
+                        {onOpenShiftRequired && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingOrder(null);
+                              handleClose();
+                              onOpenShiftRequired();
+                            }}
+                            className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-bold shrink-0"
+                          >
+                            เปิดกะ
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          ยอดรวมทั้งสิ้น (บาท) {alreadyPaid || editPaymentAction !== 'HOLD' ? '*' : '(ใส่ 0 ได้)'}
+                        </label>
+                        <input
+                          type="number"
+                          min={alreadyPaid || editPaymentAction !== 'HOLD' ? 1 : 0}
+                          required={alreadyPaid || editPaymentAction !== 'HOLD'}
+                          value={editTotalPrice === 0 ? '' : editTotalPrice}
+                          onFocus={e => e.target.select()}
+                          onChange={e => {
+                            const val = parseInt(e.target.value, 10) || 0;
+                            syncEditTotalsFromNewTotal(val);
+                          }}
+                          placeholder="0"
+                          className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-amber-400 font-mono font-bold"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                          {alreadyPaid
+                            ? 'เงินมัดจำที่รับเข้ากะแล้ว (บาท)'
+                            : editPaymentAction === 'HOLD'
+                            ? 'ยอดรับชำระครั้งนี้ (พักบิล)'
+                            : editPaymentAction === 'FULL'
+                            ? 'ยอดรับชำระเต็ม 100% (บาท) *'
+                            : `ยอดรับมัดจำครั้งนี้ (แนะนำ 50% = ฿${Math.round(editTotalPrice / 2).toLocaleString()}) *`}
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={editTotalPrice}
+                          disabled={alreadyPaid || editPaymentAction === 'HOLD' || editPaymentAction === 'FULL'}
+                          required={editPaymentAction === 'DEPOSIT' && !alreadyPaid}
+                          value={editPaymentAction === 'HOLD' && !alreadyPaid ? 0 : (editDepositAmount === 0 ? '' : editDepositAmount)}
+                          onFocus={e => e.target.select()}
+                          onChange={e => {
+                            const val = parseInt(e.target.value, 10) || 0;
+                            setEditDepositAmount(val);
+                          }}
+                          placeholder="0"
+                          className="w-full px-3 py-1.5 bg-slate-800 border border-slate-700 rounded-xl text-xs text-emerald-400 font-mono font-bold disabled:opacity-60"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Payment Method Selector + QR / Cash when collecting payment on an unpaid/HOLD order */}
+                    {!alreadyPaid && editPaymentAction !== 'HOLD' && (
+                      <div className="space-y-2.5 pt-2 border-t border-slate-800">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] text-slate-300 font-bold">ช่องทางรับเงินเข้ากะ:</span>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setEditPaymentMethod('PROMPTPAY')}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition border flex items-center gap-1 ${
+                                editPaymentMethod === 'PROMPTPAY' ? 'bg-sky-600 text-white border-sky-400' : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              <QrCode className="w-3.5 h-3.5" />
+                              <span>PromptPay QR</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditPaymentMethod('CASH')}
+                              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition border flex items-center gap-1 ${
+                                editPaymentMethod === 'CASH' ? 'bg-emerald-600 text-white border-emerald-400' : 'bg-slate-800 text-slate-400 border-slate-700'
+                              }`}
+                            >
+                              <Banknote className="w-3.5 h-3.5" />
+                              <span>เงินสด (เข้าลิ้นชัก)</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {editPaymentMethod === 'PROMPTPAY' && payAmountNow > 0 && (
+                          <div className="p-2.5 bg-slate-900 border border-sky-500/40 rounded-xl flex items-center gap-3">
+                            <div className="bg-white p-1.5 rounded-lg shrink-0">
+                              {editQrUrl ? (
+                                <img src={editQrUrl} alt="PromptPay QR" className="w-20 h-20 object-contain" />
+                              ) : (
+                                <div className="w-20 h-20 flex items-center justify-center text-slate-400">
+                                  <QrCode className="w-8 h-8" />
+                                </div>
+                              )}
+                            </div>
+                            <div className="space-y-0.5 text-[11px]">
+                              <div className="font-bold text-sky-300">QR แสดงขึ้นหน้าจอที่ 2 ฝั่งลูกค้าแล้ว</div>
+                              <div className="font-bold text-white">
+                                ยอดรับชำระครั้งนี้: <span className="font-mono text-emerald-400 text-sm">฿{payAmountNow.toLocaleString()}</span>
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                พร้อมเพย์: <b className="font-mono text-slate-200">{settings?.promptPayId || '-'}</b>
+                              </div>
+                            </div>
+                          </div>
+                        )}
+
+                        {editPaymentMethod === 'CASH' && payAmountNow > 0 && (
+                          <div className="p-2.5 bg-slate-900 border border-emerald-500/40 rounded-xl grid grid-cols-2 gap-3 items-center">
+                            <div>
+                              <label className="block text-[10px] text-slate-400 mb-0.5">รับเงินสดจากลูกค้า (บาท):</label>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editCashTendered}
+                                onChange={e => setEditCashTendered(e.target.value)}
+                                placeholder={String(payAmountNow)}
+                                className="w-full px-2.5 py-1 bg-slate-800 border border-slate-700 rounded-lg text-sm font-mono font-bold text-emerald-400"
+                              />
+                            </div>
+                            <div className="text-right">
+                              <span className="block text-[10px] text-slate-400">เงินทอน:</span>
+                              <span className="font-mono font-black text-amber-400 text-base">
+                                ฿{Math.max(0, (parseFloat(editCashTendered) || payAmountNow) - payAmountNow).toLocaleString()}
+                              </span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="flex justify-between items-center p-2.5 bg-slate-900 rounded-xl border border-slate-800 text-xs">
+                      <span className={`font-bold ${!alreadyPaid && editPaymentAction === 'HOLD' ? 'text-indigo-300' : 'text-rose-300'}`}>
+                        {!alreadyPaid && editPaymentAction === 'HOLD'
+                          ? 'สถานะหลังบันทึก:'
+                          : 'ยอดค้างชำระคงเหลือ (Balance Due):'}
+                      </span>
+                      <span className={`font-mono font-black text-base ${!alreadyPaid && editPaymentAction === 'HOLD' ? 'text-indigo-300' : 'text-rose-400'}`}>
+                        {!alreadyPaid && editPaymentAction === 'HOLD'
+                          ? (editTotalPrice > 0 ? `พักบิลรอชำระ ฿${editTotalPrice.toLocaleString()}` : 'พักบิลรอสรุปราคา')
+                          : `฿${Math.max(0, editTotalPrice - payAmountNow).toLocaleString()}`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Notes */}
               <div>
@@ -3036,20 +3765,130 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
               <div className="pt-2 flex justify-end gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setEditingOrder(null)}
-                  className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition"
+                  disabled={isSavingEditedOrder}
+                  onClick={() => {
+                    setEditingOrder(null);
+                    DualMonitorSync.broadcast({
+                      cart: [],
+                      subtotal: 0,
+                      promoDiscount: 0,
+                      netTotal: 0,
+                      upsellPrompts: [],
+                      customOrderPayment: null
+                    });
+                  }}
+                  className="px-5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition disabled:opacity-50"
                 >
                   ยกเลิก
                 </button>
                 <button
                   type="submit"
-                  className="px-6 py-2.5 bg-gradient-to-r from-sky-600 to-sky-700 hover:from-sky-700 hover:to-sky-800 text-white rounded-xl text-xs font-black shadow-lg transition active:scale-95 flex items-center gap-1.5"
+                  disabled={isSavingEditedOrder}
+                  className={`px-6 py-2.5 text-white rounded-xl text-xs font-black shadow-lg transition active:scale-95 flex items-center gap-1.5 disabled:opacity-50 ${
+                    !hasOrderAlreadyPaidDeposit(editingOrder) && editPaymentAction !== 'HOLD'
+                      ? 'bg-gradient-to-r from-emerald-600 to-teal-700 hover:from-emerald-700 hover:to-teal-800'
+                      : 'bg-gradient-to-r from-sky-600 to-sky-700 hover:from-sky-700 hover:to-sky-800'
+                  }`}
                 >
                   <Check className="w-4 h-4" />
-                  <span>✓ บันทึกการแก้ไขข้อมูล</span>
+                  <span>
+                    {isSavingEditedOrder
+                      ? 'กำลังบันทึก...'
+                      : !hasOrderAlreadyPaidDeposit(editingOrder) && editPaymentAction === 'FULL'
+                      ? `✓ บันทึกราคา & รับชำระเต็ม ฿${editTotalPrice.toLocaleString()} รวมกะ`
+                      : !hasOrderAlreadyPaidDeposit(editingOrder) && editPaymentAction === 'DEPOSIT'
+                      ? `✓ บันทึกราคา & รับมัดจำ ฿${editDepositAmount.toLocaleString()} รวมกะ`
+                      : !hasOrderAlreadyPaidDeposit(editingOrder)
+                      ? '⏸️ บันทึกข้อมูลพักบิล (ยังไม่คิดเงิน)'
+                      : '✓ บันทึกการแก้ไขข้อมูล'}
+                  </span>
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ======================================================== */}
+      {/* 4.5 MODAL: POST-EDIT PAYMENT SUCCESS & PRINT SLIP/A4     */}
+      {/* ======================================================== */}
+      {editPaymentSuccessOrder && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/85 backdrop-blur-md p-4 animate-in zoom-in-95 duration-200">
+          <div className="bg-slate-900 border border-emerald-500/40 rounded-3xl shadow-2xl max-w-lg w-full overflow-hidden text-white p-6 text-center space-y-4">
+            <div className="w-16 h-16 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center mx-auto shadow-lg">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+
+            <div>
+              <h3 className="text-base font-extrabold text-white">บันทึกราคา &amp; รับชำระเงินเข้ากะสำเร็จ!</h3>
+              <p className="text-xs text-slate-300 mt-1">
+                ออเดอร์ <span className="font-mono font-bold text-amber-300">{editPaymentSuccessOrder.orderNo}</span> ได้รับการบันทึกรายรับเข้ากะเรียบร้อยแล้ว
+              </p>
+            </div>
+
+            <div className="p-3.5 bg-slate-950 rounded-2xl border border-slate-800 text-left space-y-1.5 text-xs">
+              <div className="flex justify-between">
+                <span className="text-slate-400">ลูกค้า:</span>
+                <span className="font-bold text-white">{editPaymentSuccessOrder.customerName}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">ยอดสั่งผลิตรวม:</span>
+                <span className="font-mono font-bold text-white">฿{editPaymentSuccessOrder.totalPrice.toLocaleString()}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">ยอดที่รับชำระเข้ากะครั้งนี้:</span>
+                <span className="font-mono font-bold text-emerald-400">
+                  ฿{editPaymentSuccessOrder.depositAmount.toLocaleString()} ({editPaymentSuccessOrder.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay QR' : 'เงินสด'})
+                </span>
+              </div>
+              <div className="flex justify-between border-t border-slate-800 pt-1">
+                <span className="text-slate-400">ยอดค้างชำระคงเหลือ:</span>
+                <span className={`font-mono font-bold ${editPaymentSuccessOrder.balanceDue > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+                  {editPaymentSuccessOrder.balanceDue > 0 ? `฿${editPaymentSuccessOrder.balanceDue.toLocaleString()}` : '✓ ชำระครบถ้วน 100%'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  const o = editPaymentSuccessOrder;
+                  setReceiptOrder(o);
+                  setReceiptPhase(o.paymentType === 'FULL' || (o.totalPrice > 0 && o.depositAmount >= o.totalPrice) ? 'FULL' : 'DEPOSIT');
+                  setIsReceiptModalOpen(true);
+                }}
+                className="flex-1 py-2.5 px-4 bg-gradient-to-r from-sky-600 to-blue-700 hover:from-sky-700 hover:to-blue-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md"
+              >
+                <Printer className="w-4 h-4" />
+                <span>🧾 พิมพ์สลิป (58/80mm)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handlePrintWorkOrderA4(editPaymentSuccessOrder)}
+                className="flex-1 py-2.5 px-4 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-md"
+              >
+                <Printer className="w-4 h-4" />
+                <span>🖨️ พิมพ์ใบสั่งตัด A4</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setEditPaymentSuccessOrder(null);
+                  DualMonitorSync.broadcast({
+                    cart: [],
+                    subtotal: 0,
+                    promoDiscount: 0,
+                    netTotal: 0,
+                    upsellPrompts: [],
+                    customOrderPayment: null
+                  });
+                }}
+                className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold"
+              >
+                เสร็จสิ้น
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -3061,7 +3900,9 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
           settings={settings}
           paymentPhase={receiptPhase}
           paidAmountThisTime={
-            receiptPhase === 'FINAL_PICKUP'
+            receiptPhase === 'HOLD'
+              ? 0
+              : receiptPhase === 'FINAL_PICKUP'
               ? (receiptOrder.finalPaidAmount ?? receiptOrder.balanceDue)
               : (receiptPhase === 'FULL' ? receiptOrder.totalPrice : receiptOrder.depositAmount)
           }
