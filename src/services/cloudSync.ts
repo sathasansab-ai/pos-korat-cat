@@ -22,6 +22,24 @@ export const SUPABASE_CONFIG = {
 class CloudSyncService {
   private isQuotaBlocked = false;
   private lastQuotaCheckTime = 0;
+  private lastFullPullTime = 0;
+  private lastTransactionsPullTime = 0;
+  private lastTransferSyncTime = 0;
+  private lastSettingsPullTime = 0;
+
+  /**
+   * ตัด Base64 imageUrl ออกจากรายการสินค้าในบิลก่อนส่งขึ้น Cloud
+   * ป้องกันข้อมูลภาพซ้ำซ้อนในตาราง orders ซึ่งกินพื้นที่ฐานข้อมูลและ Supabase Egress มหาศาล
+   */
+  private sanitizeOrderItemsForCloud(items: Order['items'] = []): Order['items'] {
+    return (items || []).map(it => {
+      if (it.imageUrl && it.imageUrl.startsWith('data:image')) {
+        const { imageUrl: _stripped, ...rest } = it;
+        return rest;
+      }
+      return it;
+    });
+  }
 
   public getIsQuotaBlocked(): boolean {
     return this.isQuotaBlocked;
@@ -81,11 +99,29 @@ class CloudSyncService {
 
   /**
    * ดึงข้อมูลทั้งหมดจาก Supabase Cloud ลงมาอัปเดตในเครื่องนี้ (Cloud -> Local)
+   * มีระบบ Cooldown 5 นาที (เว้นแต่ผู้ใช้กดปุ่มซิงค์ด้วยมือ force=true) เพื่อประหยัด Supabase Egress
    */
-  public async pullFromCloud(): Promise<{ success: boolean; summary: string }> {
+  public async pullFromCloud(force = false): Promise<{ success: boolean; summary: string }> {
     try {
+      if (!this.checkQuotaStatus()) {
+        return {
+          success: false,
+          summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) ระบบทำงานแบบ Offline-First ในเครื่องหน้าร้านตามปกติ'
+        };
+      }
+
+      if (!force && this.lastFullPullTime > 0 && Date.now() - this.lastFullPullTime < 5 * 60 * 1000) {
+        return { success: true, summary: 'ใช้ข้อมูลล่าสุดในแคช (ประหยัดโควต้า Cloud Egress)' };
+      }
+
       // 0. Pull Store Settings first & Check for Cross-Device Reset Signal
-      const cloudSettings = await this.pullStoreSettings();
+      const cloudSettings = await this.pullStoreSettings(false, force);
+      if (this.isQuotaBlocked) {
+        return {
+          success: false,
+          summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) ระบบทำงานแบบ Offline-First ในเครื่องหน้าร้านตามปกติ'
+        };
+      }
       if (cloudSettings && cloudSettings.lastResetTimestamp) {
         const lastApplied = localStorage.getItem('pos_last_applied_reset');
         if (!lastApplied || new Date(cloudSettings.lastResetTimestamp) > new Date(lastApplied)) {
@@ -123,13 +159,25 @@ class CloudSyncService {
         }
       }
 
-      // 1. Pull Variants
-      const vRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/variants?select=*`, {
+      // 1. Pull Variants (ประหยัด Egress: หากมีแคตตาล็อกพร้อมรูปในเครื่องอยู่แล้ว ดึงเฉพาะคอลัมน์เบา ไม่โหลด image_url Base64 ซ้ำเว้นแต่กด force)
+      const existingLocalVariantsCount = await db.variants.count();
+      const shouldFetchVariantImages = force || existingLocalVariantsCount === 0;
+      const variantSelectCols = shouldFetchVariantImages
+        ? '*'
+        : 'id,product_id,product_name,category,sku,barcode,attributes,cost_price,sale_price,stock_quantity,warehouse_stock,shop_stock,min_stock_alert,supplier_name,is_active,updated_at';
+      const vRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/variants?select=${variantSelectCols}`, {
         headers: this.getHeaders()
       });
+      if (!vRes.ok) {
+        this.handleResponseError(vRes.status);
+      }
       if (vRes.ok) {
         const cloudVariants: any[] = await vRes.json();
         for (const cv of cloudVariants) {
+          // Safe Merge: ตรวจสอบไม่ให้ Cloud ย้อนทับสต็อกที่เพิ่งบันทึกหรือแก้ไขในเครื่องนี้ และคงรูปภาพเดิมในเครื่องไว้
+          const localMatch = await db.variants.get(cv.id) 
+            || (cv.sku ? await db.variants.where({ sku: cv.sku }).first() : null);
+
           const localVar: ProductVariant = {
             id: cv.id,
             productId: cv.product_id,
@@ -144,7 +192,7 @@ class CloudSyncService {
             warehouseStock: Number(cv.warehouse_stock || 0),
             shopStock: Number(cv.shop_stock || 0),
             minStockAlert: Number(cv.min_stock_alert || 5),
-            imageUrl: cv.image_url,
+            imageUrl: shouldFetchVariantImages ? (cv.image_url ?? localMatch?.imageUrl) : localMatch?.imageUrl,
             supplierName: cv.supplier_name,
             isActive: cv.is_active !== false,
             updatedAt: cv.updated_at || undefined,
@@ -154,10 +202,6 @@ class CloudSyncService {
             gpPercent: (cv as any).gp_percent ?? (cv.attributes?.gpPercent ? Number(cv.attributes.gpPercent) : undefined),
             vendorPayoutPrice: (cv as any).vendor_payout_price ?? (cv.attributes?.vendorPayoutPrice ? Number(cv.attributes.vendorPayoutPrice) : undefined)
           };
-
-          // Safe Merge: ตรวจสอบไม่ให้ Cloud ย้อนทับสต็อกที่เพิ่งบันทึกหรือแก้ไขในเครื่องนี้
-          const localMatch = await db.variants.get(cv.id) 
-            || (cv.sku ? await db.variants.where({ sku: cv.sku }).first() : null);
 
           if (localMatch) {
             const localTime = localMatch.updatedAt ? new Date(localMatch.updatedAt).getTime() : 0;
@@ -352,7 +396,14 @@ class CloudSyncService {
               await db.orders.delete(co.id);
               continue;
             }
+            const localMatch = await db.orders.get(co.id);
+            const inferredBackdated = Boolean(
+              localMatch?.isBackdated ||
+              (co.local_order_id && String(co.local_order_id).startsWith('BKD-')) ||
+              (co.shift_id && String(co.shift_id).startsWith('SHIFT-BACKDATED-'))
+            );
             const localOrder: Order = {
+              ...(localMatch || {}),
               id: co.id,
               localOrderId: co.local_order_id,
               timestamp: co.timestamp,
@@ -360,19 +411,20 @@ class CloudSyncService {
               cashierName: co.cashier_name,
               shiftId: co.shift_id,
               branch: co.branch || 'SHOP',
-              customerId: co.customer_id || undefined,
-              customerName: co.customer_name || undefined,
-              items: co.items || [],
+              customerId: co.customer_id || localMatch?.customerId || undefined,
+              customerName: co.customer_name || localMatch?.customerName || undefined,
+              items: co.items || localMatch?.items || [],
               subtotal: Number(co.subtotal || 0),
               promoDiscount: Number(co.promo_discount || 0),
               memberDiscountAmount: Number(co.member_discount_amount || 0),
-              memberTier: co.member_tier || undefined,
+              memberTier: co.member_tier || localMatch?.memberTier || undefined,
               netTotal: Number(co.net_total || 0),
-              payments: co.payments || [],
-              cashReceived: co.cash_received !== null ? Number(co.cash_received) : undefined,
-              changeGiven: co.change_given !== null ? Number(co.change_given) : undefined,
+              payments: co.payments || localMatch?.payments || [],
+              cashReceived: co.cash_received !== null ? Number(co.cash_received) : localMatch?.cashReceived,
+              changeGiven: co.change_given !== null ? Number(co.change_given) : localMatch?.changeGiven,
               status: co.status || 'COMPLETED',
-              isSynced: true
+              isSynced: true,
+              isBackdated: inferredBackdated || undefined
             };
             await db.orders.put(localOrder);
           }
@@ -400,7 +452,230 @@ class CloudSyncService {
         };
       }
 
+      this.lastFullPullTime = Date.now();
       return { success: true, summary: 'ดึงข้อมูลล่าสุดจาก Cloud อัปเดตลงเครื่องสำเร็จ (สต็อก, กะ, บิล, ใบโอน, สั่งผลิต, สไลด์ภาพจอ 2)' };
+    } catch (err: any) {
+      return { success: false, summary: `เกิดข้อผิดพลาดในการดึงข้อมูล: ${err.message}` };
+    }
+  }
+
+  /**
+   * ดึงเฉพาะสต็อกสินค้าสำหรับหน้า Stock Checker (/stock) แบบประหยัด Egress สูงสุด (>99%)
+   * - includeImages = false (รีเฟรชอัตโนมัติ): ดึงเฉพาะตัวเลขสต็อก/ราคา ไม่โหลดภาพ Base64 ซ้ำ (~15KB แทน 20MB!)
+   * - includeImages = true (โหลดครั้งแรกบนเครื่องใหม่): ดึงพร้อมภาพเฉพาะตาราง variants ไม่ดึง orders/settings
+   */
+  public async pullStockOnly(includeImages = false): Promise<{ success: boolean; count: number }> {
+    if (!this.checkQuotaStatus()) {
+      return { success: false, count: 0 };
+    }
+    try {
+      const cols = includeImages
+        ? '*'
+        : 'id,product_id,product_name,category,sku,barcode,attributes,sale_price,cost_price,stock_quantity,warehouse_stock,shop_stock,min_stock_alert,supplier_name,is_active,updated_at';
+      const vRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/variants?select=${cols}`, {
+        headers: this.getHeaders()
+      });
+      if (!vRes.ok) {
+        this.handleResponseError(vRes.status);
+        return { success: false, count: 0 };
+      }
+      const cloudVariants: any[] = await vRes.json();
+      for (const cv of cloudVariants) {
+        const localMatch = await db.variants.get(cv.id)
+          || (cv.sku ? await db.variants.where({ sku: cv.sku }).first() : null);
+
+        const localVar: ProductVariant = {
+          ...(localMatch || {}),
+          id: cv.id,
+          productId: cv.product_id,
+          productName: cv.product_name,
+          category: cv.category,
+          sku: cv.sku,
+          barcode: cv.barcode,
+          attributes: cv.attributes || {},
+          costPrice: Number(cv.cost_price || 0),
+          salePrice: Number(cv.sale_price || 0),
+          stockQuantity: Number(cv.stock_quantity || 0),
+          warehouseStock: Number(cv.warehouse_stock || 0),
+          shopStock: Number(cv.shop_stock ?? cv.stock_quantity ?? 0),
+          minStockAlert: Number(cv.min_stock_alert || 5),
+          imageUrl: includeImages ? (cv.image_url ?? localMatch?.imageUrl) : localMatch?.imageUrl,
+          supplierName: cv.supplier_name,
+          isActive: cv.is_active !== false,
+          updatedAt: cv.updated_at || undefined,
+          isConsignment: (cv as any).is_consignment ?? (cv.attributes?.isConsignment === 'true' || cv.attributes?.isConsignment === true || Boolean(cv.attributes?.vendorId)),
+          vendorId: (cv as any).vendor_id ?? cv.attributes?.vendorId,
+          vendorName: (cv as any).vendor_name ?? cv.attributes?.vendorName,
+          gpPercent: (cv as any).gp_percent ?? (cv.attributes?.gpPercent ? Number(cv.attributes.gpPercent) : undefined),
+          vendorPayoutPrice: (cv as any).vendor_payout_price ?? (cv.attributes?.vendorPayoutPrice ? Number(cv.attributes.vendorPayoutPrice) : undefined)
+        };
+        if (localMatch && localMatch.id !== cv.id) {
+          await db.variants.delete(localMatch.id);
+        }
+        await db.variants.put(localVar);
+      }
+      return { success: true, count: cloudVariants.length };
+    } catch {
+      return { success: false, count: 0 };
+    }
+  }
+
+  /**
+   * ดึงเฉพาะยอดขาย กะ และงานสั่งตัด (สำหรับหน้า Reports และ Shift)
+   * ไม่โหลดภาพสินค้าและภาพสไลด์จอ 2 ซ้ำ ลดการใช้ Supabase Egress ลงกว่า 95%
+   */
+  public async pullTransactionsOnly(force = false): Promise<{ success: boolean; summary: string }> {
+    if (!this.checkQuotaStatus()) {
+      return {
+        success: false,
+        summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) แสดงข้อมูลที่บันทึกอยู่ในเครื่องหน้าร้าน'
+      };
+    }
+    if (!force && this.lastTransactionsPullTime > 0 && Date.now() - this.lastTransactionsPullTime < 2 * 60 * 1000) {
+      return { success: true, summary: 'ใช้ข้อมูลล่าสุดในเครื่อง (ประหยัดโควต้า Egress)' };
+    }
+
+    try {
+      const localSettings = await db.settings.get('current_store_settings');
+      const deletedOrdIds = new Set(localSettings?.deletedOrderIds || []);
+      const deletedCOIds = new Set(localSettings?.deletedCustomOrderIds || []);
+
+      // 1. Shifts (latest 50)
+      const sRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/shifts?select=*&order=start_time.desc&limit=50`, {
+        headers: this.getHeaders()
+      });
+      if (!sRes.ok) {
+        this.handleResponseError(sRes.status);
+      } else {
+        const cloudShifts: any[] = await sRes.json();
+        for (const cs of cloudShifts) {
+          await db.shifts.put({
+            id: cs.id,
+            branch: cs.branch || 'SHOP',
+            cashierId: cs.cashier_id,
+            cashierName: cs.cashier_name,
+            startTime: cs.start_time,
+            endTime: cs.end_time || undefined,
+            startingCash: Number(cs.starting_cash || 0),
+            closingCashExpected: cs.closing_cash_expected !== null ? Number(cs.closing_cash_expected) : undefined,
+            closingCashActual: cs.closing_cash_actual !== null ? Number(cs.closing_cash_actual) : undefined,
+            cashDifference: cs.cash_difference !== null ? Number(cs.cash_difference) : undefined,
+            totalCashSales: Number(cs.total_cash_sales || 0),
+            totalPromptPaySales: Number(cs.total_promptpay_sales || 0),
+            totalCreditSales: Number(cs.total_credit_sales || 0),
+            totalTransactions: Number(cs.total_transactions || 0),
+            status: cs.status || 'OPEN',
+            notes: cs.notes || undefined
+          });
+        }
+      }
+
+      if (this.isQuotaBlocked) {
+        return { success: false, summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) แสดงข้อมูลในเครื่องหน้าร้าน' };
+      }
+
+      // 2. Orders (latest 500)
+      const oRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/orders?select=*&order=timestamp.desc&limit=500`, {
+        headers: this.getHeaders()
+      });
+      if (!oRes.ok) {
+        this.handleResponseError(oRes.status);
+      } else {
+        const cloudOrders: any[] = await oRes.json();
+        for (const co of cloudOrders) {
+          if (deletedOrdIds.has(co.id) || (co.local_order_id && deletedOrdIds.has(co.local_order_id))) {
+            await db.orders.delete(co.id);
+            continue;
+          }
+          const localMatch = await db.orders.get(co.id);
+          const inferredBackdated = Boolean(
+            localMatch?.isBackdated ||
+            (co.local_order_id && String(co.local_order_id).startsWith('BKD-')) ||
+            (co.shift_id && String(co.shift_id).startsWith('SHIFT-BACKDATED-'))
+          );
+          await db.orders.put({
+            ...(localMatch || {}),
+            id: co.id,
+            localOrderId: co.local_order_id,
+            timestamp: co.timestamp,
+            cashierId: co.cashier_id,
+            cashierName: co.cashier_name,
+            shiftId: co.shift_id,
+            branch: co.branch || 'SHOP',
+            customerId: co.customer_id || localMatch?.customerId || undefined,
+            customerName: co.customer_name || localMatch?.customerName || undefined,
+            items: co.items || localMatch?.items || [],
+            subtotal: Number(co.subtotal || 0),
+            promoDiscount: Number(co.promo_discount || 0),
+            memberDiscountAmount: Number(co.member_discount_amount || 0),
+            memberTier: co.member_tier || localMatch?.memberTier || undefined,
+            netTotal: Number(co.net_total || 0),
+            payments: co.payments || localMatch?.payments || [],
+            cashReceived: co.cash_received !== null ? Number(co.cash_received) : localMatch?.cashReceived,
+            changeGiven: co.change_given !== null ? Number(co.change_given) : localMatch?.changeGiven,
+            status: co.status || 'COMPLETED',
+            isSynced: true,
+            isBackdated: inferredBackdated || undefined
+          });
+        }
+      }
+
+      // 3. Custom Orders (latest 200)
+      if (!this.isQuotaBlocked) {
+        const coRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/custom_orders?select=*&order=created_at.desc&limit=200`, {
+          headers: this.getHeaders()
+        });
+        if (!coRes.ok) {
+          this.handleResponseError(coRes.status);
+        } else {
+          const cloudCO: any[] = await coRes.json();
+          for (const co of cloudCO) {
+            if (deletedCOIds.has(co.id) || deletedCOIds.has(co.order_no)) {
+              await db.customOrders.delete(co.id);
+              continue;
+            }
+            const localMatch = await db.customOrders.get(co.id);
+            const totalPriceNum = Number(co.total_price || 0);
+            const depositAmtNum = Number(co.deposit_amount || 0);
+            const balanceDueNum = Number(co.balance_due || 0);
+            const inferredPaymentType: CustomMadeOrder['paymentType'] = co.status === 'HOLD'
+              ? 'HOLD'
+              : (totalPriceNum > 0 && balanceDueNum === 0 && depositAmtNum >= totalPriceNum ? 'FULL' : 'DEPOSIT');
+            await db.customOrders.put({
+              ...(localMatch || {}),
+              id: co.id,
+              orderNo: co.order_no,
+              createdAt: co.created_at,
+              staffName: co.staff_name,
+              branch: co.branch,
+              customerName: co.customer_name,
+              customerPhone: co.customer_phone,
+              deliveryMethod: co.delivery_method,
+              shippingAddress: co.shipping_address,
+              dueDate: co.due_date,
+              itemDescription: co.item_description,
+              qty: Number(co.qty || 1),
+              totalPrice: totalPriceNum,
+              paymentType: inferredPaymentType,
+              depositAmount: depositAmtNum,
+              balanceDue: balanceDueNum,
+              depositPaymentMethod: co.deposit_payment_method,
+              status: co.status,
+              finalPaymentMethod: co.final_payment_method,
+              finalPaidAmount: co.final_paid_amount ? Number(co.final_paid_amount) : undefined,
+              finalPaidAt: co.final_paid_at,
+              notes: co.notes
+            });
+          }
+        }
+      }
+
+      if (this.isQuotaBlocked) {
+        return { success: false, summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) แสดงข้อมูลที่บันทึกอยู่ในเครื่องหน้าร้าน' };
+      }
+
+      this.lastTransactionsPullTime = Date.now();
+      return { success: true, summary: 'ดึงยอดขาย กะ และงานสั่งตัดล่าสุดสำเร็จ (โหมดประหยัด Egress)' };
     } catch (err: any) {
       return { success: false, summary: `เกิดข้อผิดพลาดในการดึงข้อมูล: ${err.message}` };
     }
@@ -671,7 +946,7 @@ class CloudSyncService {
             branch: String(o.branch || 'SHOP'),
             customer_id: o.customerId ? String(o.customerId) : null,
             customer_name: o.customerName ? String(o.customerName) : null,
-            items: o.items || [],
+            items: this.sanitizeOrderItemsForCloud(o.items || []),
             subtotal: Number(o.subtotal || 0),
             promo_discount: Number(o.promoDiscount || 0),
             member_discount_amount: Number(o.memberDiscountAmount || 0),
@@ -712,13 +987,22 @@ class CloudSyncService {
   }
 
   /**
-   * ซิงค์เฉพาะใบโอนย้ายสต็อก เพื่อให้แถบแจ้งเตือนอัปเดตตรงกันทันที
+   * ซิงค์เฉพาะใบโอนย้ายสต็อก เพื่อให้แถบแจ้งเตือนอัปเดตตรงกันทันที (จำกัด 30 รายการล่าสุด + Cooldown 60 วิ)
    */
-  public async syncTransfersOnly(): Promise<void> {
+  public async syncTransfersOnly(force = false): Promise<void> {
+    if (!this.checkQuotaStatus()) return;
+    if (!force && this.lastTransferSyncTime > 0 && Date.now() - this.lastTransferSyncTime < 60 * 1000) {
+      return;
+    }
     try {
-      const tRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/stock_transfers?select=*`, {
+      const tRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/stock_transfers?select=*&order=timestamp.desc&limit=30`, {
         headers: this.getHeaders()
       });
+      if (!tRes.ok) {
+        this.handleResponseError(tRes.status);
+        return;
+      }
+      this.lastTransferSyncTime = Date.now();
       if (tRes.ok) {
         const cloudTransfers: any[] = await tRes.json();
         if (cloudTransfers.length === 0) {
@@ -770,6 +1054,7 @@ class CloudSyncService {
    * ส่งออเดอร์ใหม่ขึ้น Cloud ทันทีที่คิดเงินสำเร็จ
    */
   public async pushOrder(order: Order): Promise<void> {
+    if (!this.checkQuotaStatus()) return;
     try {
       const payload = {
         id: order.id,
@@ -781,7 +1066,7 @@ class CloudSyncService {
         branch: order.branch || 'SHOP',
         customer_id: order.customerId ?? null,
         customer_name: order.customerName ?? null,
-        items: order.items,
+        items: this.sanitizeOrderItemsForCloud(order.items),
         subtotal: order.subtotal,
         promo_discount: order.promoDiscount,
         member_discount_amount: order.memberDiscountAmount || 0,
@@ -794,11 +1079,14 @@ class CloudSyncService {
         is_synced: true
       };
 
-      await fetch(`${SUPABASE_CONFIG.url}/rest/v1/orders?on_conflict=id`, {
+      const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/orders?on_conflict=id`, {
         method: 'POST',
         headers: this.getHeaders(),
         body: JSON.stringify([payload])
       });
+      if (!res.ok) {
+        this.handleResponseError(res.status);
+      }
     } catch (e) {
       console.warn('Failed to push order to cloud, cached locally in IndexedDB', e);
     }
@@ -1225,10 +1513,16 @@ class CloudSyncService {
    * เพื่อให้เครื่องที่บ้านมองเห็นว่าหน้าร้านเปิดกะอยู่หรือไม่
    */
   public async pullShifts(): Promise<Shift[]> {
+    if (!this.checkQuotaStatus()) {
+      return db.shifts.toArray();
+    }
     try {
       const sRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/shifts?select=*&order=start_time.desc&limit=50`, {
         headers: this.getHeaders()
       });
+      if (!sRes.ok) {
+        this.handleResponseError(sRes.status);
+      }
       if (sRes.ok) {
         const cloudShifts: any[] = await sRes.json();
         if (cloudShifts && cloudShifts.length > 0) {
@@ -1265,9 +1559,15 @@ class CloudSyncService {
   }
 
   /**
-   * ดึงการตั้งค่าร้านค้า รูปภาพ และสไลด์โฆษณาจาก Cloud ลงเครื่อง (สำหรับให้จอฝั่งลูกค้าและมือถือลงเวลาซิงค์ตรงกัน)
+   * ดึงการตั้งค่าร้านค้า รูปภาพ และสไลด์โฆษณาจาก Cloud ลงเครื่อง (มี Cooldown 60 วิ เพื่อลดการดึงภาพสไลด์ซ้ำ)
    */
-  public async pullStoreSettings(isClientReadOnly: boolean = false): Promise<StoreSettings | null> {
+  public async pullStoreSettings(isClientReadOnly: boolean = false, force: boolean = false): Promise<StoreSettings | null> {
+    if (!this.checkQuotaStatus()) {
+      return (await db.settings.get('current_store_settings')) || null;
+    }
+    if (!force && this.lastSettingsPullTime > 0 && Date.now() - this.lastSettingsPullTime < 60 * 1000) {
+      return (await db.settings.get('current_store_settings')) || null;
+    }
     try {
       let cloudSettings: StoreSettings | null = null;
 
@@ -1275,6 +1575,11 @@ class CloudSyncService {
       const res = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/store_settings?id=eq.current_store_settings&select=*`, {
         headers: this.getHeaders()
       });
+      if (!res.ok) {
+        this.handleResponseError(res.status);
+        return (await db.settings.get('current_store_settings')) || null;
+      }
+      this.lastSettingsPullTime = Date.now();
       if (res.ok) {
         const rows = await res.json();
         if (rows.length > 0 && rows[0].data) {

@@ -65,7 +65,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   const handlePullAll = async () => {
     setIsSyncing(true);
     setSyncResult(null);
-    const res = await CloudSync.pullFromCloud();
+    const res = await CloudSync.pullFromCloud(true);
     setIsSyncing(false);
     setSyncResult(res.summary);
     try {

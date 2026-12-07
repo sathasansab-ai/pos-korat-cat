@@ -113,8 +113,14 @@ export const PartTimeCheckinMobilePage: React.FC = () => {
   useEffect(() => {
     loadData();
 
-    // Auto-refresh when user switches back to the tab/window
-    const onFocus = () => loadData();
+    // Auto-refresh when user switches back to the tab/window (respects 60s CloudSync cooldown to save Egress)
+    let lastFocusRefresh = Date.now();
+    const onFocus = () => {
+      if (Date.now() - lastFocusRefresh >= 60000) {
+        lastFocusRefresh = Date.now();
+        loadData();
+      }
+    };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
   }, []);

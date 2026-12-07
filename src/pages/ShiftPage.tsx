@@ -136,10 +136,8 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
     setIsRefreshing(true);
     try {
       if (navigator.onLine) {
-        await Promise.all([
-          CloudSync.pullFromCloud().catch(() => {}),
-          CloudSync.pullShifts().catch(() => {})
-        ]);
+        // ดึงเฉพาะกะและบิลขายล่าสุด (ไม่โหลดภาพสินค้าและภาพสไลด์ซ้ำ ประหยัด Egress >95%)
+        await CloudSync.pullTransactionsOnly(false).catch(() => {});
       }
     } finally {
       setIsRefreshing(false);

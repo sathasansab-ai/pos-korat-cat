@@ -23,6 +23,7 @@ import {
 import type { Order, StoreSettings, UserAccount } from '../types';
 import { SALES_CHANNEL_CONFIG } from '../types';
 import { db } from '../db';
+import { isBackdatedOrder } from './BackdatedSaleModal';
 
 interface SlipAuditModalProps {
   isOpen: boolean;
@@ -66,7 +67,8 @@ export const SlipAuditModal: React.FC<SlipAuditModalProps> = ({
   const loadOrders = async () => {
     setLoading(true);
     try {
-      const allOrders = await db.orders.orderBy('timestamp').reverse().toArray();
+      const rawOrders = await db.orders.toArray();
+      const allOrders = rawOrders.sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
       setOrders(allOrders);
     } finally {
       setLoading(false);
@@ -379,6 +381,11 @@ export const SlipAuditModal: React.FC<SlipAuditModalProps> = ({
                         <span>{cfg.icon}</span>
                         <span>{cfg.label.split(' ')[0]}</span>
                       </span>
+                      {isBackdatedOrder(order) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10.5px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                          🕒 ลงย้อนหลัง ({order.isStockDeducted ? 'ตัดสต็อกแล้ว' : 'ยังไม่ตัดสต็อก'})
+                        </span>
+                      )}
                       <span className="text-xs text-slate-600">
                         แคชเชียร์: <b>{order.cashierName}</b>
                       </span>

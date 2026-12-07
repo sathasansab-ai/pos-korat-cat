@@ -79,6 +79,12 @@ export function App() {
   };
 
   useEffect(() => {
+    // ข้ามการยิง Cloud ซ้ำซ้อนเมื่อเปิดหน้าจอเสริม (/display, /pass, /stock, /checkin)
+    if (isDisplayPath || isPassPath || isStockPath || isStaffCheckinPath) {
+      setIsReady(true);
+      return;
+    }
+
     const init = async () => {
       await seedInitialData();
 
@@ -107,9 +113,16 @@ export function App() {
 
     init();
 
-    const handleOnline = () => {
-      CloudSync.pushAllToCloud().catch(() => {});
-      CloudSync.pullFromCloud().catch(() => {});
+    const handleOnline = async () => {
+      // เมื่อเน็ตกลับมา ให้ส่งเฉพาะบิลที่ค้างซิงค์และดึงเฉพาะรายการขาย (ไม่ยิง Push/Pull ภาพทั้งฐานข้อมูลซ้ำ)
+      try {
+        const unsynced = await db.orders.filter(o => o.isSynced === false).toArray();
+        for (const uo of unsynced) {
+          await CloudSync.pushOrder(uo);
+          await db.orders.update(uo.id, { isSynced: true });
+        }
+      } catch {}
+      CloudSync.pullTransactionsOnly(false).catch(() => {});
     };
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);

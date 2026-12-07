@@ -588,6 +588,11 @@ export interface Order {
   taxInvoiceNo?: string;
   taxInvoiceDate?: string;
   customerTaxInfo?: CustomerTaxInfo;
+
+  // Backdated Sale Metadata (บิลลงยอดขายย้อนหลัง)
+  isBackdated?: boolean;
+  isStockDeducted?: boolean;
+  backdatedNote?: string;
 }
 
 export type SalesChannel = 'STORE_FRONT' | 'TIKTOK' | 'LINE' | 'SHOPEE' | 'LAZADA' | 'FACEBOOK' | 'OTHER_ONLINE';

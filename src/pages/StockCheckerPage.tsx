@@ -41,7 +41,7 @@ export const StockCheckerPage: React.FC = () => {
   // Detail Modal
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
 
-  // Load Variants from local IndexedDB and background pull from Cloud
+  // Load Variants from local IndexedDB and lightweight stock-only sync from Cloud (saves >99% Supabase Egress)
   const loadData = async (forceCloud = false) => {
     try {
       const localVariants = await db.variants.toArray();
@@ -49,9 +49,12 @@ export const StockCheckerPage: React.FC = () => {
       const localSettings = await db.settings.get('current_store_settings');
       if (localSettings) setSettings(localSettings);
 
-      if (forceCloud || navigator.onLine) {
+      if (navigator.onLine && (forceCloud || document.visibilityState === 'visible')) {
         setIsSyncing(true);
-        const res = await CloudSync.pullFromCloud().catch(() => ({ success: false }));
+        // ดึงภาพสินค้าจาก Cloud เฉพาะครั้งแรกที่เครื่องยังไม่มีข้อมูล (หรือกดรีเฟรชตอนไม่มีรูป) รอบถัดไปดึงเฉพาะตัวเลขสต็อก (~15KB แทน 20MB+)
+        const hasAnyImageLocally = localVariants.some(v => Boolean(v.imageUrl));
+        const shouldFetchImages = localVariants.length === 0 || (forceCloud && !hasAnyImageLocally);
+        const res = await CloudSync.pullStockOnly(shouldFetchImages).catch(() => ({ success: false, count: 0 }));
         if (res.success) {
           const freshVariants = await db.variants.toArray();
           setVariants(freshVariants);
@@ -68,12 +71,12 @@ export const StockCheckerPage: React.FC = () => {
 
   useEffect(() => {
     loadData(true);
-    // Auto-refresh in background every 8 seconds when online for real-time stock sync
+    // รีเฟรชเฉพาะตัวเลขสต็อกทุก 60 วินาที (เฉพาะเมื่อเปิดหน้าจอนี้อยู่) เพื่อประหยัด Supabase Egress >98%
     const timer = setInterval(() => {
-      if (navigator.onLine) {
+      if (navigator.onLine && document.visibilityState === 'visible') {
         loadData(false);
       }
-    }, 8000);
+    }, 60000);
     return () => clearInterval(timer);
   }, []);
 

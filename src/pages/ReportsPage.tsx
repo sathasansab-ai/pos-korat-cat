@@ -29,7 +29,8 @@ import {
   CheckSquare,
   CreditCard,
   AlertCircle,
-  Sparkles
+  Sparkles,
+  Edit3
 } from 'lucide-react';
 import { db } from '../db';
 import type { Order, Shift, StoreSettings, ConsignmentVendor, SalesChannel, GenderType, AgeRangeType, NationalityType, CustomMadeOrder } from '../types';
@@ -38,8 +39,22 @@ import { GoogleSheetsBridge } from '../services/googleSheets';
 import { TaxInvoiceModal } from '../components/TaxInvoiceModal';
 import { ReceiptModal } from '../components/ReceiptModal';
 import { PartTimeAttendanceModal } from '../components/PartTimeAttendanceModal';
-import { BackdatedSaleModal } from '../components/BackdatedSaleModal';
+import { BackdatedSaleModal, isBackdatedOrder } from '../components/BackdatedSaleModal';
 import { CloudSync } from '../services/cloudSync';
+
+// Local timezone YYYY-MM-DD & YYYY-MM helpers (prevents UTC shifting morning Thai orders to previous day/month)
+function getLocalYmd(isoOrDate: string | Date): string {
+  const d = typeof isoOrDate === 'string' ? new Date(isoOrDate) : isoOrDate;
+  if (isNaN(d.getTime())) return '';
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function getLocalYm(isoOrDate: string | Date): string {
+  return getLocalYmd(isoOrDate).slice(0, 7);
+}
 
 export const ReportsPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
@@ -70,12 +85,14 @@ export const ReportsPage: React.FC = () => {
   const [isReceiptModalOpen, setIsReceiptModalOpen] = useState(false);
   const [isPartTimeModalOpen, setIsPartTimeModalOpen] = useState(false);
 
-  // Backdated Sale Modal
+  // Backdated Sale Modal (Create & Edit existing backdated orders)
   const [isBackdatedModalOpen, setIsBackdatedModalOpen] = useState(false);
+  const [editingBackdatedOrder, setEditingBackdatedOrder] = useState<Order | null>(null);
 
   // Monthly Sales Report States
-  const [selectedMonth, setSelectedMonth] = useState(() => new Date().toISOString().slice(0, 7)); // e.g. "2026-11"
+  const [selectedMonth, setSelectedMonth] = useState(() => getLocalYm(new Date())); // e.g. "2026-11"
   const [monthlySearchQuery, setMonthlySearchQuery] = useState('');
+  const [monthlySortOrder, setMonthlySortOrder] = useState<'ASC' | 'DESC'>('ASC');
   const [topProductsSortBy, setTopProductsSortBy] = useState<'REVENUE' | 'QTY'>('REVENUE');
 
   // Batch Demographic Tagging Modal
@@ -102,19 +119,23 @@ export const ReportsPage: React.FC = () => {
       db.consignors.toArray(),
       db.customOrders.toArray()
     ]).then(([o, s, sett, v, co]) => {
-      setOrders(o);
-      setShifts(s);
+      // Strictly sort chronologically by timestamp / startTime / createdAt so every report & ledger aligns by Day/Month/Year
+      const sortedOrders = [...o].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
+      const sortedShifts = [...s].sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
+      const sortedCustomOrders = [...(co || [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      setOrders(sortedOrders);
+      setShifts(sortedShifts);
       if (sett) setSettings(sett);
       setConsignors(v || []);
-      setCustomOrders(co || []);
+      setCustomOrders(sortedCustomOrders);
     });
   };
 
   const handleSyncFromCloud = async () => {
     setIsSyncingCloud(true);
-    setSyncMessage('กำลังดึงยอดขายและกะล่าสุดจาก Cloud...');
+    setSyncMessage('กำลังดึงยอดขายและกะล่าสุดจาก Cloud (โหมดประหยัด Egress)...');
     try {
-      const res = await CloudSync.pullFromCloud();
+      const res = await CloudSync.pullTransactionsOnly(true);
       loadData();
       setSyncMessage(res.success ? 'ดึงยอดล่าสุดจากหน้าร้านสำเร็จเรียบร้อย!' : res.summary);
     } catch (err: any) {
@@ -127,9 +148,9 @@ export const ReportsPage: React.FC = () => {
 
   useEffect(() => {
     loadData();
-    // Auto-refresh in background when online so store owner at Home sees latest shop sales
+    // ดึงเฉพาะยอดขาย กะ และสั่งตัดล่าสุด (ไม่โหลดภาพสินค้าซ้ำทุกครั้งที่เปิดหน้ารายงาน)
     if (navigator.onLine) {
-      CloudSync.pullFromCloud().then(res => {
+      CloudSync.pullTransactionsOnly(false).then(res => {
         if (res.success) loadData();
       }).catch(() => {});
     }
@@ -211,11 +232,12 @@ export const ReportsPage: React.FC = () => {
     return isOnline ? sum + o.netTotal : sum;
   }, 0);
 
-  // Breakdown by Date (Daily summary)
-  const dailyMap = new Map<string, { revenue: number; cogs: number; orders: number; cash: number; promptpay: number; online: number }>();
+  // Breakdown by Date (Daily summary) - keyed by YYYY-MM-DD local date for exact chronological sorting
+  const dailyMap = new Map<string, { displayDate: string; revenue: number; cogs: number; orders: number; cash: number; promptpay: number; online: number }>();
   filteredOrders.forEach(o => {
-    const dayKey = new Date(o.timestamp).toLocaleDateString('th-TH');
-    const existing = dailyMap.get(dayKey) || { revenue: 0, cogs: 0, orders: 0, cash: 0, promptpay: 0, online: 0 };
+    const ymdKey = getLocalYmd(o.timestamp);
+    const displayDate = new Date(o.timestamp).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: 'numeric' });
+    const existing = dailyMap.get(ymdKey) || { displayDate, revenue: 0, cogs: 0, orders: 0, cash: 0, promptpay: 0, online: 0 };
     existing.revenue += o.netTotal;
     existing.orders += 1;
     o.items.forEach(i => {
@@ -230,11 +252,14 @@ export const ReportsPage: React.FC = () => {
         if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
       });
     }
-    dailyMap.set(dayKey, existing);
+    dailyMap.set(ymdKey, existing);
   });
+  const sortedDailyList = Array.from(dailyMap.entries()).sort(([a], [b]) => a.localeCompare(b));
 
-  // Monthly Sales Report Analytics
-  const monthlyOrders = orders.filter(o => o.status === 'COMPLETED' && o.timestamp.startsWith(selectedMonth));
+  // Monthly Sales Report Analytics (uses local Thailand YYYY-MM so morning bills never drift into wrong month)
+  const monthlyOrders = orders
+    .filter(o => o.status === 'COMPLETED' && getLocalYm(o.timestamp) === selectedMonth)
+    .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
   const monthlyRevenue = monthlyOrders.reduce((sum, o) => sum + o.netTotal, 0);
   let monthlyCogs = 0;
   monthlyOrders.forEach(o => {
@@ -272,7 +297,7 @@ export const ReportsPage: React.FC = () => {
   // Monthly Daily Breakdown Map
   const monthlyDailyMap = new Map<string, { date: string; revenue: number; cogs: number; profit: number; bills: number; cash: number; promptpay: number; online: number }>();
   monthlyOrders.forEach(o => {
-    const dateStr = o.timestamp.slice(0, 10);
+    const dateStr = getLocalYmd(o.timestamp);
     const existing = monthlyDailyMap.get(dateStr) || { date: dateStr, revenue: 0, cogs: 0, profit: 0, bills: 0, cash: 0, promptpay: 0, online: 0 };
     existing.revenue += o.netTotal;
     existing.bills += 1;
@@ -316,19 +341,26 @@ export const ReportsPage: React.FC = () => {
     return b.qty - a.qty;
   }).slice(0, 10);
 
-  // Filtered monthly itemized orders for search
-  const filteredMonthlyOrders = monthlyOrders.filter(o => {
-    if (!monthlySearchQuery.trim()) return true;
-    const q = monthlySearchQuery.toLowerCase();
-    const matchNo = (o.localOrderId || o.id).toLowerCase().includes(q);
-    const matchCashier = (o.cashierName || '').toLowerCase().includes(q);
-    const matchCust = (o.customerName || '').toLowerCase().includes(q);
-    const matchItem = o.items.some(it => it.productName.toLowerCase().includes(q));
-    return matchNo || matchCashier || matchCust || matchItem;
-  });
+  // Filtered monthly itemized orders for search (strictly sorted by Day-Month-Year-Time)
+  const filteredMonthlyOrders = monthlyOrders
+    .filter(o => {
+      if (!monthlySearchQuery.trim()) return true;
+      const q = monthlySearchQuery.toLowerCase();
+      const matchNo = (o.localOrderId || o.id).toLowerCase().includes(q);
+      const matchCashier = (o.cashierName || '').toLowerCase().includes(q);
+      const matchCust = (o.customerName || '').toLowerCase().includes(q);
+      const matchNote = (o.backdatedNote || '').toLowerCase().includes(q);
+      const matchBackdatedTag = isBackdatedOrder(o) && ('ลงย้อนหลัง'.includes(q) || 'ย้อนหลัง'.includes(q));
+      const matchItem = o.items.some(it => it.productName.toLowerCase().includes(q));
+      return matchNo || matchCashier || matchCust || matchNote || matchBackdatedTag || matchItem;
+    })
+    .sort((a, b) => {
+      const diff = new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime();
+      return monthlySortOrder === 'ASC' ? diff : -diff;
+    });
 
   // Accounts Receivable (AR / ทะเบียนลูกหนี้การค้าและเงินค้างชำระงานสั่งตัด)
-  const todayYmd = new Date().toISOString().slice(0, 10);
+  const todayYmd = getLocalYmd(new Date());
   const rawArOrders = customOrders.filter(co => (co.balanceDue || 0) > 0 && co.status !== 'CANCELLED' && co.status !== 'HOLD');
   const totalArAmount = rawArOrders.reduce((sum, co) => sum + (co.balanceDue || 0), 0);
   const totalArCount = rawArOrders.length;
@@ -366,18 +398,20 @@ export const ReportsPage: React.FC = () => {
   const totalOnlineArGross = onlinePlatformOrders.reduce((sum, o) => sum + (o.netTotal || 0), 0);
   const totalOnlineArOrders = onlinePlatformOrders.length;
 
-  const filteredOnlineArOrders = onlinePlatformOrders.filter(o => {
-    if (onlinePlatformFilter !== 'ALL' && o.salesChannel !== onlinePlatformFilter) return false;
-    if (arSearchQuery.trim()) {
-      const q = arSearchQuery.toLowerCase();
-      const matchOrderId = o.localOrderId.toLowerCase().includes(q);
-      const matchRef = (o.onlineOrderRef || '').toLowerCase().includes(q);
-      const matchStaff = (o.cashierName || '').toLowerCase().includes(q);
-      const matchItems = o.items.some(i => i.productName.toLowerCase().includes(q));
-      return matchOrderId || matchRef || matchStaff || matchItems;
-    }
-    return true;
-  });
+  const filteredOnlineArOrders = onlinePlatformOrders
+    .filter(o => {
+      if (onlinePlatformFilter !== 'ALL' && o.salesChannel !== onlinePlatformFilter) return false;
+      if (arSearchQuery.trim()) {
+        const q = arSearchQuery.toLowerCase();
+        const matchOrderId = o.localOrderId.toLowerCase().includes(q);
+        const matchRef = (o.onlineOrderRef || '').toLowerCase().includes(q);
+        const matchStaff = (o.cashierName || '').toLowerCase().includes(q);
+        const matchItems = o.items.some(i => i.productName.toLowerCase().includes(q));
+        return matchOrderId || matchRef || matchStaff || matchItems;
+      }
+      return true;
+    })
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
 
   // Consignment Filtered Items & Settlement Calculations
   const consignmentSales: {
@@ -620,7 +654,8 @@ export const ReportsPage: React.FC = () => {
       'วิธีชำระเงิน',
       'ยอดเงินสด (บาท)',
       'ยอดโอน PromptPay (บาท)',
-      'สถานะใบกำกับภาษี'
+      'สถานะใบกำกับภาษี',
+      'ประเภทบิล / หมายเหตุย้อนหลัง'
     ];
 
     const rows = filteredOrders.map(o => {
@@ -630,6 +665,9 @@ export const ReportsPage: React.FC = () => {
       const cashAmt = o.payments.find(p => p.method === 'CASH')?.amount || 0;
       const promptPayAmt = o.payments.find(p => p.method === 'PROMPTPAY')?.amount || 0;
       const itemsSummary = o.items.map(i => `${i.productName} (x${i.qty})`).join('; ');
+      const bkdTag = isBackdatedOrder(o)
+        ? `ลงย้อนหลัง (${o.isStockDeducted ? 'ตัดสต็อกแล้ว' : 'ยังไม่ตัดสต็อก'})${o.backdatedNote ? ' - ' + o.backdatedNote : ''}`
+        : 'ขายปกติ';
 
       return [
         `"${o.localOrderId}"`,
@@ -649,7 +687,8 @@ export const ReportsPage: React.FC = () => {
         `"${o.payments.map(p => p.method).join('+')}"`,
         cashAmt,
         promptPayAmt,
-        `"${o.isTaxInvoiceIssued ? `ออกแล้ว (${o.taxInvoiceNo || ''})` : 'บิลย่อ'}"`
+        `"${o.isTaxInvoiceIssued ? `ออกแล้ว (${o.taxInvoiceNo || ''})` : 'บิลย่อ'}"`,
+        `"${bkdTag.replace(/"/g, '""')}"`
       ].join(',');
     });
 
@@ -670,11 +709,11 @@ export const ReportsPage: React.FC = () => {
       'ยอดโอน PromptPay (บาท)'
     ];
 
-    const rows = Array.from(dailyMap.entries()).map(([day, data]) => {
+    const rows = sortedDailyList.map(([, data]) => {
       const profit = data.revenue - data.cogs;
       const margin = data.revenue > 0 ? ((profit / data.revenue) * 100).toFixed(1) : '0';
       return [
-        `"${day}"`,
+        `"${data.displayDate}"`,
         data.orders,
         data.revenue,
         data.cogs,
@@ -1717,7 +1756,10 @@ export const ReportsPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => setIsBackdatedModalOpen(true)}
+            onClick={() => {
+              setEditingBackdatedOrder(null);
+              setIsBackdatedModalOpen(true);
+            }}
             className="px-3.5 py-2 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 active:scale-95 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 shadow-sm transition"
             title="บันทึกยอดขายย้อนหลังสำหรับแอดมิน (ตั้งแต่วันที่ 11/11/2026 เป็นต้นมา)"
           >
@@ -2528,28 +2570,38 @@ export const ReportsPage: React.FC = () => {
                   <FileText className="w-4 h-4 text-amber-600" />
                   <span>สมุดบัญชีรายวันและบิลประจำเดือน ({filteredMonthlyOrders.length} บิล)</span>
                 </h4>
-                <div className="w-full sm:w-64">
-                  <input
-                    type="text"
-                    value={monthlySearchQuery}
-                    onChange={e => setMonthlySearchQuery(e.target.value)}
-                    placeholder="🔍 ค้นหาเลขที่บิล, สินค้า, แคชเชียร์..."
-                    className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
-                  />
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setMonthlySortOrder(prev => prev === 'ASC' ? 'DESC' : 'ASC')}
+                    className="px-2.5 py-1.5 bg-white hover:bg-slate-100 border border-slate-300 rounded-xl text-[11px] font-bold text-slate-700 transition whitespace-nowrap"
+                    title="สลับการเรียงลำดับวัน-เดือน-ปี"
+                  >
+                    {monthlySortOrder === 'ASC' ? '⬆️ เรียงวันที่ 1 → สิ้นเดือน' : '⬇️ เรียงล่าสุดขึ้นก่อน'}
+                  </button>
+                  <div className="flex-1 sm:w-64">
+                    <input
+                      type="text"
+                      value={monthlySearchQuery}
+                      onChange={e => setMonthlySearchQuery(e.target.value)}
+                      placeholder="🔍 ค้นหาเลขที่บิล, สินค้า, ลงย้อนหลัง..."
+                      className="w-full px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs"
+                    />
+                  </div>
                 </div>
               </div>
 
               <div className="overflow-x-auto max-h-96">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-100 text-slate-600 font-bold uppercase sticky top-0">
+                  <thead className="bg-slate-100 text-slate-600 font-bold uppercase sticky top-0 z-10">
                     <tr>
-                      <th className="p-3">วัน-เวลา</th>
+                      <th className="p-3">วัน-เดือน-ปี / เวลา</th>
                       <th className="p-3">เลขที่บิล</th>
                       <th className="p-3">ช่องทาง</th>
                       <th className="p-3">แคชเชียร์</th>
                       <th className="p-3">รายการสินค้า</th>
                       <th className="p-3 text-right">ยอดสุทธิ</th>
-                      <th className="p-3 text-center">การชำระ</th>
+                      <th className="p-3 text-center">การชำระ / จัดการ</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -2560,13 +2612,29 @@ export const ReportsPage: React.FC = () => {
                         </td>
                       </tr>
                     ) : (
-                      filteredMonthlyOrders.map(o => (
-                        <tr key={o.id} className="hover:bg-slate-50 transition">
+                      filteredMonthlyOrders.map(o => {
+                        const isBkd = isBackdatedOrder(o);
+                        return (
+                        <tr key={o.id} className={`transition ${isBkd ? 'bg-amber-50/40 hover:bg-amber-50/80' : 'hover:bg-slate-50'}`}>
                           <td className="p-3 font-mono text-slate-600 whitespace-nowrap">
-                            {new Date(o.timestamp).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })} {new Date(o.timestamp).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
+                            {new Date(o.timestamp).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })} {new Date(o.timestamp).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
                           </td>
-                          <td className="p-3 font-mono font-bold text-slate-900 whitespace-nowrap">
-                            {o.localOrderId || o.id}
+                          <td className="p-3 font-mono whitespace-nowrap">
+                            <div className="font-bold text-slate-900">{o.localOrderId || o.id}</div>
+                            {isBkd && (
+                              <div className="flex flex-wrap items-center gap-1 mt-0.5">
+                                <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-sans font-bold text-[9.5px]">
+                                  🕒 ลงย้อนหลัง
+                                </span>
+                                <span className={`inline-flex items-center px-1.5 py-0.2 rounded font-sans font-bold text-[9.5px] border ${
+                                  o.isStockDeducted
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}>
+                                  {o.isStockDeducted ? '📦 ตัดสต็อกแล้ว' : '⚠️ ยังไม่ตัดสต็อก'}
+                                </span>
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 whitespace-nowrap">
                             <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 font-bold text-[10px]">
@@ -2580,21 +2648,43 @@ export const ReportsPage: React.FC = () => {
                             <div className="truncate font-medium text-slate-800">
                               {o.items.map(it => `${it.productName} (x${it.qty})`).join(', ')}
                             </div>
+                            {o.backdatedNote && (
+                              <div className="text-[10px] text-amber-800 truncate mt-0.5" title={o.backdatedNote}>
+                                📝 โน้ต: {o.backdatedNote}
+                              </div>
+                            )}
                           </td>
                           <td className="p-3 text-right font-mono font-bold text-emerald-700 whitespace-nowrap">
                             ฿{o.netTotal.toLocaleString()}
                           </td>
                           <td className="p-3 text-center whitespace-nowrap">
-                            {o.payments.map((p, idx) => (
-                              <span key={idx} className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold mr-1 ${
-                                p.method === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800'
-                              }`}>
-                                {p.method === 'CASH' ? 'เงินสด' : 'PromptPay'}
-                              </span>
-                            ))}
+                            <div className="inline-flex items-center gap-1">
+                              {o.payments.map((p, idx) => (
+                                <span key={idx} className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  p.method === 'CASH' ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800'
+                                }`}>
+                                  {p.method === 'CASH' ? 'เงินสด' : p.method === 'PROMPTPAY' ? 'PromptPay' : p.method}
+                                </span>
+                              ))}
+                              {isBkd && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingBackdatedOrder(o);
+                                    setIsBackdatedModalOpen(true);
+                                  }}
+                                  className="ml-1 px-2 py-0.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[10px] font-bold inline-flex items-center gap-1 transition shadow-2xs"
+                                  title="แก้ไขวันที่ / รายการสินค้า / ตัดสต็อกบิลย้อนหลังนี้"
+                                >
+                                  <Edit3 className="w-3 h-3" />
+                                  <span>แก้ไข</span>
+                                </button>
+                              )}
+                            </div>
                           </td>
                         </tr>
-                      ))
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -2672,11 +2762,11 @@ export const ReportsPage: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {Array.from(dailyMap.entries()).map(([day, data]) => {
+                {sortedDailyList.slice().reverse().map(([ymdKey, data]) => {
                   const profit = data.revenue - data.cogs;
                   return (
-                    <tr key={day} className="hover:bg-slate-50">
-                      <td className="p-3 font-bold text-slate-800">{day}</td>
+                    <tr key={ymdKey} className="hover:bg-slate-50">
+                      <td className="p-3 font-bold text-slate-800">{data.displayDate}</td>
                       <td className="p-3 text-center font-mono">{data.orders}</td>
                       <td className="p-3 text-right font-mono font-bold text-slate-900">฿{data.revenue.toLocaleString()}</td>
                       <td className="p-3 text-right font-mono text-slate-500">฿{data.cogs.toLocaleString()}</td>
@@ -2713,8 +2803,9 @@ export const ReportsPage: React.FC = () => {
                 {filteredOrders.slice().reverse().map(order => {
                   const orderCogs = order.items.reduce((s, i) => s + (i.costPrice || 0) * i.qty, 0);
                   const orderProfit = order.netTotal - orderCogs;
+                  const isBkd = isBackdatedOrder(order);
                   return (
-                    <tr key={order.id} className="hover:bg-slate-50">
+                    <tr key={order.id} className={isBkd ? 'bg-amber-50/40 hover:bg-amber-50/80' : 'hover:bg-slate-50'}>
                       <td className="p-3 font-mono text-slate-500 whitespace-nowrap">
                         {new Date(order.timestamp).toLocaleString('th-TH', { 
                           day: '2-digit', 
@@ -2730,11 +2821,25 @@ export const ReportsPage: React.FC = () => {
                           const ch = order.salesChannel || 'STORE_FRONT';
                           const cfg = SALES_CHANNEL_CONFIG[ch];
                           return (
-                            <div className="mt-0.5">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1">
                               <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold border ${cfg.badgeClass}`}>
                                 <span>{cfg.icon}</span>
                                 <span>{cfg.label.split(' ')[0]}</span>
                               </span>
+                              {isBkd && (
+                                <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-sans font-bold text-[9.5px]">
+                                  🕒 ลงย้อนหลัง
+                                </span>
+                              )}
+                              {isBkd && (
+                                <span className={`inline-flex items-center px-1.5 py-0.2 rounded font-sans font-bold text-[9.5px] border ${
+                                  order.isStockDeducted
+                                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                    : 'bg-rose-50 text-rose-700 border-rose-200'
+                                }`}>
+                                  {order.isStockDeducted ? '📦 ตัดสต็อกแล้ว' : '⚠️ ยังไม่ตัดสต็อก'}
+                                </span>
+                              )}
                               {order.onlineOrderRef && (
                                 <div className="text-[9px] text-slate-500 font-mono mt-0.5 truncate max-w-[110px]" title={order.onlineOrderRef}>
                                   #{order.onlineOrderRef}
@@ -2754,6 +2859,11 @@ export const ReportsPage: React.FC = () => {
                               <span className="font-mono text-slate-400">x{item.qty} (฿{item.lineTotal.toLocaleString()})</span>
                             </div>
                           ))}
+                          {order.backdatedNote && (
+                            <div className="text-[10px] text-amber-800 font-medium pt-0.5">
+                              📝 โน้ตย้อนหลัง: {order.backdatedNote}
+                            </div>
+                          )}
                         </div>
                       </td>
                       <td className="p-3 text-center whitespace-nowrap">
@@ -2781,6 +2891,20 @@ export const ReportsPage: React.FC = () => {
                       </td>
                       <td className="p-3 text-center whitespace-nowrap">
                         <div className="flex items-center justify-center gap-1.5">
+                          {isBkd && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingBackdatedOrder(order);
+                                setIsBackdatedModalOpen(true);
+                              }}
+                              className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[10px] font-bold inline-flex items-center gap-1 transition"
+                              title="แก้ไขวันที่ / รายการสินค้า / ตัดสต็อก"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>แก้ไข</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleOpenReceipt(order)}
@@ -2835,7 +2959,7 @@ export const ReportsPage: React.FC = () => {
               <thead className="bg-slate-50 text-slate-500 font-bold uppercase border-b border-slate-200">
                 <tr>
                   <th className="p-3">เลขที่บิล</th>
-                  <th className="p-3">เวลา</th>
+                  <th className="p-3">วัน-เดือน-ปี / เวลา</th>
                   <th className="p-3">แคชเชียร์</th>
                   <th className="p-3">สมาชิก</th>
                   <th className="p-3">รายการสินค้า</th>
@@ -2843,23 +2967,39 @@ export const ReportsPage: React.FC = () => {
                   <th className="p-3 text-right">ส่วนลด</th>
                   <th className="p-3 text-right">ยอดสุทธิ</th>
                   <th className="p-3 text-center">ชำระด้วย</th>
-                  <th className="p-3 text-center">พิมพ์เอกสาร (สลิป / ใบกำกับ A4)</th>
+                  <th className="p-3 text-center">พิมพ์เอกสาร / แก้ไข</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filteredOrders.slice().reverse().map(order => (
-                  <tr key={order.id} className="hover:bg-slate-50">
+                {filteredOrders.slice().reverse().map(order => {
+                  const isBkd = isBackdatedOrder(order);
+                  return (
+                  <tr key={order.id} className={isBkd ? 'bg-amber-50/40 hover:bg-amber-50/80' : 'hover:bg-slate-50'}>
                     <td className="p-3 font-mono">
                       <div className="font-bold text-slate-800">{order.localOrderId}</div>
                       {(() => {
                         const ch = order.salesChannel || 'STORE_FRONT';
                         const cfg = SALES_CHANNEL_CONFIG[ch];
                         return (
-                          <div className="mt-0.5">
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1">
                             <span className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold border ${cfg.badgeClass}`}>
                               <span>{cfg.icon}</span>
                               <span>{cfg.label.split(' ')[0]}</span>
                             </span>
+                            {isBkd && (
+                              <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-sans font-bold text-[9.5px]">
+                                🕒 ลงย้อนหลัง
+                              </span>
+                            )}
+                            {isBkd && (
+                              <span className={`inline-flex items-center px-1.5 py-0.2 rounded font-sans font-bold text-[9.5px] border ${
+                                order.isStockDeducted
+                                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                  : 'bg-rose-50 text-rose-700 border-rose-200'
+                              }`}>
+                                {order.isStockDeducted ? '📦 ตัดสต็อกแล้ว' : '⚠️ ยังไม่ตัดสต็อก'}
+                              </span>
+                            )}
                             {order.onlineOrderRef && (
                               <div className="text-[9px] text-slate-500 font-mono mt-0.5 truncate max-w-[110px]" title={order.onlineOrderRef}>
                                 #{order.onlineOrderRef}
@@ -2869,11 +3009,16 @@ export const ReportsPage: React.FC = () => {
                         );
                       })()}
                     </td>
-                    <td className="p-3 text-slate-500">{new Date(order.timestamp).toLocaleTimeString('th-TH')}</td>
+                    <td className="p-3 font-mono text-slate-500 whitespace-nowrap">
+                      {new Date(order.timestamp).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })} {new Date(order.timestamp).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
+                    </td>
                     <td className="p-3 text-slate-700">{order.cashierName}</td>
                     <td className="p-3 text-slate-700">{order.customerName || '-'}</td>
-                    <td className="p-3 text-slate-600 max-w-xs truncate">
-                      {order.items.map(i => `${i.productName} (x${i.qty})`).join(', ')}
+                    <td className="p-3 text-slate-600 max-w-xs">
+                      <div className="truncate">{order.items.map(i => `${i.productName} (x${i.qty})`).join(', ')}</div>
+                      {order.backdatedNote && (
+                        <div className="text-[10px] text-amber-800 truncate mt-0.5">📝 {order.backdatedNote}</div>
+                      )}
                     </td>
                     <td className="p-3 text-right font-mono text-slate-500">฿{order.subtotal.toLocaleString()}</td>
                     <td className="p-3 text-right font-mono text-rose-600">
@@ -2887,6 +3032,20 @@ export const ReportsPage: React.FC = () => {
                     </td>
                     <td className="p-3 text-center whitespace-nowrap">
                       <div className="flex items-center justify-center gap-1.5">
+                        {isBkd && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingBackdatedOrder(order);
+                              setIsBackdatedModalOpen(true);
+                            }}
+                            className="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 transition"
+                            title="แก้ไขวันที่ / รายการสินค้า / ตัดสต็อก"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>แก้ไข</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleOpenReceipt(order)}
@@ -2908,7 +3067,8 @@ export const ReportsPage: React.FC = () => {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -4114,13 +4274,21 @@ export const ReportsPage: React.FC = () => {
                           {filteredOnlineArOrders.map((o, idx) => {
                             const ch = o.salesChannel || 'TIKTOK';
                             const cfg = SALES_CHANNEL_CONFIG[ch];
+                            const isBkd = isBackdatedOrder(o);
                             return (
-                              <tr key={o.id} className="hover:bg-slate-50/80 transition">
+                              <tr key={o.id} className={isBkd ? 'bg-amber-50/40 hover:bg-amber-50/80 transition' : 'hover:bg-slate-50/80 transition'}>
                                 <td className="p-3 text-center text-slate-400 font-mono text-[11px]">{idx + 1}</td>
-                                <td className="p-3 text-slate-500 whitespace-nowrap">
-                                  {new Date(o.timestamp).toLocaleDateString('th-TH')} {new Date(o.timestamp).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
+                                <td className="p-3 text-slate-500 whitespace-nowrap font-mono">
+                                  {new Date(o.timestamp).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: '2-digit' })} {new Date(o.timestamp).toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })}
                                 </td>
-                                <td className="p-3 font-mono font-bold text-slate-900">{o.localOrderId}</td>
+                                <td className="p-3 font-mono">
+                                  <div className="font-bold text-slate-900">{o.localOrderId}</div>
+                                  {isBkd && (
+                                    <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 font-sans font-bold text-[9.5px] mt-0.5">
+                                      🕒 ลงย้อนหลัง
+                                    </span>
+                                  )}
+                                </td>
                                 <td className="p-3">
                                   <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10.5px] font-bold border ${cfg?.badgeClass || 'bg-slate-100'}`}>
                                     <span>{cfg?.icon}</span>
@@ -4135,6 +4303,9 @@ export const ReportsPage: React.FC = () => {
                                   <div className="font-medium text-slate-800 line-clamp-2">
                                     {o.items.map(it => `${it.productName} (x${it.qty})`).join(', ')}
                                   </div>
+                                  {o.backdatedNote && (
+                                    <div className="text-[10px] text-amber-800 mt-0.5">📝 {o.backdatedNote}</div>
+                                  )}
                                 </td>
                                 <td className="p-3 text-right font-mono font-black text-indigo-700 text-sm">
                                   ฿{o.netTotal.toLocaleString()}
@@ -4145,14 +4316,29 @@ export const ReportsPage: React.FC = () => {
                                   </span>
                                 </td>
                                 <td className="p-3 text-center whitespace-nowrap">
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenReceipt(o)}
-                                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition"
-                                  >
-                                    <Printer className="w-3.5 h-3.5 text-slate-600" />
-                                    <span>สลิป</span>
-                                  </button>
+                                  <div className="inline-flex items-center gap-1.5">
+                                    {isBkd && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingBackdatedOrder(o);
+                                          setIsBackdatedModalOpen(true);
+                                        }}
+                                        className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 transition"
+                                      >
+                                        <Edit3 className="w-3 h-3" />
+                                        <span>แก้ไข</span>
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenReceipt(o)}
+                                      className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg text-xs font-bold inline-flex items-center gap-1 transition"
+                                    >
+                                      <Printer className="w-3.5 h-3.5 text-slate-600" />
+                                      <span>สลิป</span>
+                                    </button>
+                                  </div>
                                 </td>
                               </tr>
                             );
@@ -4322,11 +4508,15 @@ export const ReportsPage: React.FC = () => {
         onClose={() => setIsPartTimeModalOpen(false)}
       />
 
-      {/* Backdated Sale Modal (สำหรับลงข้อมูลการขายย้อนหลัง สิทธิ์แอดมิน) */}
+      {/* Backdated Sale Modal (สำหรับลงข้อมูลและแก้ไขบิลขายย้อนหลัง สิทธิ์แอดมิน) */}
       <BackdatedSaleModal
         isOpen={isBackdatedModalOpen}
-        onClose={() => setIsBackdatedModalOpen(false)}
+        onClose={() => {
+          setIsBackdatedModalOpen(false);
+          setEditingBackdatedOrder(null);
+        }}
         currentUser={null}
+        editingOrder={editingBackdatedOrder}
         onSaleSaved={() => loadData()}
       />
 

@@ -6,6 +6,7 @@ import { SALES_CHANNEL_CONFIG } from '../types';
 import { db } from '../db';
 import { BarcodeGenerator } from '../services/barcodeGenerator';
 import { ThermalPrinterService } from '../services/thermalPrinter';
+import { isBackdatedOrder } from './BackdatedSaleModal';
 
 interface ReceiptModalProps {
   isOpen: boolean;
@@ -286,6 +287,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                 <div className="flex justify-between text-slate-600 font-mono text-[10px]">
                   <span>เลขออเดอร์/พัสดุ:</span>
                   <span>{order.onlineOrderRef}</span>
+                </div>
+              )}
+              {isBackdatedOrder(order) && (
+                <div className="pt-0.5 text-[10px] font-sans font-bold text-slate-800">
+                  ★ บันทึกยอดขายย้อนหลัง {order.backdatedNote ? `(${order.backdatedNote})` : ''}
                 </div>
               )}
               {order.customerName && (

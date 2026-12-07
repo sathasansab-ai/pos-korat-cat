@@ -308,7 +308,12 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ currentUser }) => 
     loadVariants();
     setBarcodeQueue(BarcodeQueueService.getQueue());
     const unsubscribeQueue = BarcodeQueueService.subscribe(q => setBarcodeQueue(q));
-    const interval = setInterval(updatePendingCount, 5000);
+    // ตรวจสอบใบโอนทุก 2 นาทีเฉพาะเมื่อแท็บเปิดอยู่ (ลดการใช้ Supabase Egress)
+    const interval = setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        updatePendingCount();
+      }
+    }, 120000);
     return () => {
       clearInterval(interval);
       unsubscribeQueue();
