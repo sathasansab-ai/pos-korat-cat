@@ -161,6 +161,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [isCustomOrderQueueOpen, setIsCustomOrderQueueOpen] = useState(false);
   const [selectedCustomOrderForPickup, setSelectedCustomOrderForPickup] = useState<CustomMadeOrder | null>(null);
   const [activeCustomOrdersCount, setActiveCustomOrdersCount] = useState(0);
+  const [urgentDueCustomOrders, setUrgentDueCustomOrders] = useState<{ order: CustomMadeOrder; daysLeft: number }[]>([]);
 
   // Custom Price / Non-Catalog Item Modal (F7)
   const [isCustomItemModalOpen, setIsCustomItemModalOpen] = useState(false);
@@ -205,12 +206,26 @@ export const PosPage: React.FC<PosPageProps> = ({
     const items = await db.variants.filter(v => v.isActive !== false).toArray();
     setAllVariants(items);
 
-    // 3. Count active custom tailoring orders (not completed and not cancelled)
+    // 3. Count active custom tailoring orders (not completed and not cancelled) & detect 3-day upcoming due dates
     try {
-      const activeCount = await db.customOrders
+      const activeList = await db.customOrders
         .filter(co => co.status !== 'COMPLETED' && co.status !== 'CANCELLED')
-        .count();
-      setActiveCustomOrdersCount(activeCount);
+        .toArray();
+      setActiveCustomOrdersCount(activeList.length);
+
+      const nowLocal = new Date();
+      const todayMs = Date.UTC(nowLocal.getFullYear(), nowLocal.getMonth(), nowLocal.getDate());
+      const urgentList = activeList
+        .map(co => {
+          if (!co.dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(co.dueDate)) return null;
+          const [dy, dm, dd] = co.dueDate.split('-').map(Number);
+          const dueMs = Date.UTC(dy, dm - 1, dd);
+          const daysLeft = Math.round((dueMs - todayMs) / 86400000);
+          return daysLeft <= 3 ? { order: co, daysLeft } : null;
+        })
+        .filter((x): x is { order: CustomMadeOrder; daysLeft: number } => x !== null)
+        .sort((a, b) => a.daysLeft - b.daysLeft);
+      setUrgentDueCustomOrders(urgentList);
     } catch {
       // ignore
     }
@@ -1302,6 +1317,11 @@ export const PosPage: React.FC<PosPageProps> = ({
                   {activeCustomOrdersCount}
                 </span>
               )}
+              {urgentDueCustomOrders.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-600 text-white font-black text-[10px] animate-pulse">
+                  🔔 ≤3 วัน: {urgentDueCustomOrders.length}
+                </span>
+              )}
             </button>
 
             {/* Staff Attendance & Wage Calculator Button (Full-Time & Part-Time) */}
@@ -1382,6 +1402,56 @@ export const PosPage: React.FC<PosPageProps> = ({
             </button>
           </div>
         </form>
+
+        {/* 3-Day Upcoming Custom Order Due Date Alert Bar (แจ้งเตือนตามช่าง/โรงงาน) */}
+        {urgentDueCustomOrders.length > 0 && (
+          <div className="mb-2 p-2.5 px-3 bg-gradient-to-r from-orange-50 via-amber-50 to-rose-50 border border-orange-300 text-orange-950 text-xs rounded-xl shadow-xs flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="px-2 py-0.5 bg-rose-600 text-white rounded-lg font-black text-[10.5px] animate-pulse">
+                🔔 แจ้งเตือนคิวสั่งตัดใกล้นัดรับ (≤3 วัน): {urgentDueCustomOrders.length} คิว
+              </span>
+              {urgentDueCustomOrders.slice(0, 3).map(({ order: co, daysLeft }) => {
+                const dueLabel = co.dueDate
+                  ? new Date(co.dueDate).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })
+                  : '-';
+                return (
+                  <button
+                    key={co.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedCustomOrderForPickup(null);
+                      setIsCustomOrderQueueOpen(true);
+                    }}
+                    className={`px-2 py-0.5 rounded-lg text-[10.5px] font-bold border transition ${
+                      daysLeft < 0
+                        ? 'bg-rose-100 text-rose-900 border-rose-300 hover:bg-rose-200'
+                        : daysLeft === 0
+                        ? 'bg-amber-200 text-amber-950 border-amber-400 hover:bg-amber-300'
+                        : 'bg-white text-orange-900 border-orange-300 hover:bg-orange-100'
+                    }`}
+                  >
+                    {co.customerName} (นัดรับ {dueLabel} • {daysLeft < 0 ? `เลย ${Math.abs(daysLeft)} วัน` : daysLeft === 0 ? 'วันนี้!' : `อีก ${daysLeft} วัน`})
+                  </button>
+                );
+              })}
+              {urgentDueCustomOrders.length > 3 && (
+                <span className="text-[10.5px] font-bold text-orange-800">
+                  +{urgentDueCustomOrders.length - 3} คิว...
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCustomOrderForPickup(null);
+                setIsCustomOrderQueueOpen(true);
+              }}
+              className="px-2.5 py-1 bg-orange-600 hover:bg-orange-700 text-white rounded-lg text-[11px] font-bold transition shadow-2xs whitespace-nowrap"
+            >
+              เปิดดูคิวตามช่าง ➔
+            </button>
+          </div>
+        )}
 
         {/* Stock Warning Toast Notification */}
         {stockNotice && (

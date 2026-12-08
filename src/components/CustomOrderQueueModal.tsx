@@ -28,7 +28,10 @@ import {
   Edit3,
   DollarSign,
   TrendingUp,
-  Trash2
+  Trash2,
+  Bell,
+  PackageCheck,
+  RotateCcw
 } from 'lucide-react';
 import { db } from '../db';
 import type { 
@@ -63,6 +66,22 @@ const CATEGORY_OPTIONS = [
   { id: 'OTHER', label: 'งานสั่งตัดอื่นๆ', icon: '✂️' }
 ];
 
+function getLocalYmd(date: Date = new Date()): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getDaysUntilDue(dueDate?: string): number | null {
+  if (!dueDate || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return null;
+  const [ty, tm, td] = getLocalYmd().split('-').map(Number);
+  const [dy, dm, dd] = dueDate.split('-').map(Number);
+  const todayMs = Date.UTC(ty, tm - 1, td);
+  const dueMs = Date.UTC(dy, dm - 1, dd);
+  return Math.round((dueMs - todayMs) / 86400000);
+}
+
 interface CustomOrderQueueModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -88,7 +107,8 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
 }) => {
   const [orders, setOrders] = useState<CustomMadeOrder[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'ALL' | 'HOLD' | 'PENDING_PRODUCTION' | 'IN_PRODUCTION' | 'READY_FOR_PICKUP' | 'COMPLETED' | 'AR'>('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'DUE_SOON' | 'HOLD' | 'PENDING_PRODUCTION' | 'IN_PRODUCTION' | 'READY_FOR_PICKUP' | 'COMPLETED' | 'AR'>('ALL');
+  const [showCompletedBottom, setShowCompletedBottom] = useState(true);
   
   // Settlement modal state (when customer picks up and pays balance due)
   const [selectedOrderForSettlement, setSelectedOrderForSettlement] = useState<CustomMadeOrder | null>(null);
@@ -687,32 +707,78 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
     onClose();
   };
 
-  // AR (Accounts Receivable / ลูกหนี้การค้า) calculations
-  const todayStr = new Date().toISOString().slice(0, 10);
+  // AR (Accounts Receivable / ลูกหนี้การค้า) & 3-Day Due Date Alert calculations (Local Thai Date)
+  const todayStr = getLocalYmd();
   const totalArAmount = orders
     .filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED' && o.status !== 'HOLD')
     .reduce((sum, o) => sum + o.balanceDue, 0);
   const totalArCount = orders.filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED' && o.status !== 'HOLD').length;
   const overdueArCount = orders.filter(o => o.balanceDue > 0 && o.status !== 'CANCELLED' && o.status !== 'HOLD' && o.dueDate && o.dueDate < todayStr).length;
 
-  // Filter orders
-  const filteredOrders = orders.filter(o => {
-    if (statusFilter === 'AR') {
-      if (o.balanceDue <= 0 || o.status === 'CANCELLED' || o.status === 'HOLD') return false;
-    } else if (statusFilter !== 'ALL' && o.status !== statusFilter) {
-      return false;
-    }
-    if (!searchTerm.trim()) return true;
-    const q = searchTerm.trim().toLowerCase();
-    return (
-      o.orderNo.toLowerCase().includes(q) ||
-      o.customerName.toLowerCase().includes(q) ||
-      o.customerPhone.includes(q) ||
-      o.itemDescription.toLowerCase().includes(q)
-    );
-  });
+  // Active (undelivered) queue & 3-day upcoming due-date reminder
+  const activeQueueOrders = orders.filter(o => o.status !== 'COMPLETED' && o.status !== 'CANCELLED');
+  const dueSoonOrders = activeQueueOrders
+    .filter(o => {
+      const diff = getDaysUntilDue(o.dueDate);
+      return diff !== null && diff <= 3;
+    })
+    .sort((a, b) => (getDaysUntilDue(a.dueDate) ?? 999) - (getDaysUntilDue(b.dueDate) ?? 999));
+
+  const overdueQueueCount = dueSoonOrders.filter(o => (getDaysUntilDue(o.dueDate) ?? 99) < 0).length;
+  const dueTodayQueueCount = dueSoonOrders.filter(o => getDaysUntilDue(o.dueDate) === 0).length;
+  const dueWithin3DaysCount = dueSoonOrders.filter(o => {
+    const d = getDaysUntilDue(o.dueDate);
+    return d !== null && d >= 1 && d <= 3;
+  }).length;
+
+  // Filter & Sort orders (Active undelivered sorted by nearest due date; Completed always pushed to bottom)
+  const sortActiveByUrgency = (a: CustomMadeOrder, b: CustomMadeOrder) => {
+    const da = getDaysUntilDue(a.dueDate);
+    const dbVal = getDaysUntilDue(b.dueDate);
+    if (da !== null && dbVal !== null && da !== dbVal) return da - dbVal;
+    if (da !== null && dbVal === null) return -1;
+    if (da === null && dbVal !== null) return 1;
+    return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+  };
+
+  const filteredOrders = orders
+    .filter(o => {
+      if (statusFilter === 'AR') {
+        if (o.balanceDue <= 0 || o.status === 'CANCELLED' || o.status === 'HOLD') return false;
+      } else if (statusFilter === 'ACTIVE') {
+        if (o.status === 'COMPLETED' || o.status === 'CANCELLED') return false;
+      } else if (statusFilter === 'DUE_SOON') {
+        if (o.status === 'COMPLETED' || o.status === 'CANCELLED') return false;
+        const diff = getDaysUntilDue(o.dueDate);
+        if (diff === null || diff > 3) return false;
+      } else if (statusFilter !== 'ALL' && o.status !== statusFilter) {
+        return false;
+      }
+      if (!searchTerm.trim()) return true;
+      const q = searchTerm.trim().toLowerCase();
+      return (
+        o.orderNo.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.customerPhone.includes(q) ||
+        o.itemDescription.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => {
+      const aDone = a.status === 'COMPLETED' ? 1 : 0;
+      const bDone = b.status === 'COMPLETED' ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone; // คิวยังไม่ส่งมอบขึ้นด้านบน, เสร็จเรียบร้อยลงด้านล่างเสมอ
+      if (aDone === 0) return sortActiveByUrgency(a, b);
+      // Completed sorted newest delivered/created first
+      const aTime = new Date(a.finalPaidAt || a.createdAt).getTime();
+      const bTime = new Date(b.finalPaidAt || b.createdAt).getTime();
+      return bTime - aTime;
+    });
+
+  const filteredActiveList = filteredOrders.filter(o => o.status !== 'COMPLETED');
+  const filteredCompletedList = filteredOrders.filter(o => o.status === 'COMPLETED');
 
   // Status counts
+  const activeQueueCount = activeQueueOrders.length;
   const holdCount = orders.filter(o => o.status === 'HOLD').length;
   const pendingCount = orders.filter(o => o.status === 'PENDING_PRODUCTION').length;
   const inProdCount = orders.filter(o => o.status === 'IN_PRODUCTION').length;
@@ -723,11 +789,56 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
   const handleUpdateStatus = async (orderId: string, newStatus: CustomMadeOrder['status']) => {
     const target = orders.find(o => o.id === orderId);
     if (!target) return;
-    const updated = { ...target, status: newStatus };
+    const updated: CustomMadeOrder = {
+      ...target,
+      status: newStatus,
+      ...(newStatus === 'COMPLETED' && !target.finalPaidAt ? { finalPaidAt: new Date().toISOString() } : {})
+    };
     await db.customOrders.put(updated);
     CloudSync.pushCustomOrder(updated);
     SoundEffects.playBeep();
-    loadOrders();
+    await loadOrders();
+    if (onShiftUpdated) onShiftUpdated();
+  };
+
+  // Mark Paid Order as Delivered / Received by Customer (ตัดคิวออกจากคิวค้างและย้ายลงด้านล่าง)
+  const handleMarkAsDelivered = async (order: CustomMadeOrder) => {
+    const isShipping = order.deliveryMethod === 'SHIPPING_ADDRESS';
+    const actionLabel = isShipping ? 'จัดส่งสินค้าให้ลูกค้าแล้ว' : 'ลูกค้ารับสินค้าแล้ว / ส่งมอบเรียบร้อย';
+    const ok = confirm(
+      `✅ ยืนยันสถานะ "${actionLabel}" ใช่หรือไม่?\n\n` +
+      `• เลขที่สั่งตัด: ${order.orderNo}\n` +
+      `• ลูกค้า: ${order.customerName}\n` +
+      `• รายการ: ${order.itemDescription}\n\n` +
+      `รายการนี้จะถูกติดแท็ก "✓ เสร็จเรียบร้อย (ส่งมอบแล้ว)" ตัดออกจากคิวคงค้าง และย้ายลงด้านล่างทันที`
+    );
+    if (!ok) return;
+
+    const updated: CustomMadeOrder = {
+      ...order,
+      status: 'COMPLETED',
+      finalPaidAt: order.finalPaidAt || new Date().toISOString()
+    };
+    await db.customOrders.put(updated);
+    CloudSync.pushCustomOrder(updated);
+    SoundEffects.playSuccess();
+    await loadOrders();
+    if (onShiftUpdated) onShiftUpdated();
+  };
+
+  // Undo Accidental Completion (ย้อนกลับเข้าคิวพร้อมรับ)
+  const handleRevertCompleted = async (order: CustomMadeOrder) => {
+    const ok = confirm(`ต้องการย้อนสถานะออเดอร์ ${order.orderNo} (${order.customerName}) กลับไปเป็น "พร้อมรับสินค้า" ในคิวงานหรือไม่?`);
+    if (!ok) return;
+    const updated: CustomMadeOrder = {
+      ...order,
+      status: 'READY_FOR_PICKUP'
+    };
+    await db.customOrders.put(updated);
+    CloudSync.pushCustomOrder(updated);
+    SoundEffects.playBeep();
+    await loadOrders();
+    if (onShiftUpdated) onShiftUpdated();
   };
 
   // Delete Custom Order & Revert Payments from Active/Past Shifts & Sales Ledger
@@ -1814,11 +1925,16 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
               <Scissors className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h3 className="font-extrabold text-sm sm:text-base text-white">คิวงานสั่งผลิต &amp; ส่งมอบสินค้า (Custom Tailoring Queue)</h3>
                 <span className="text-[10px] bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-full font-bold">
-                  {orders.length} รายการ
+                  คิวค้างส่งมอบ {activeQueueCount} รายการ
                 </span>
+                {completedCount > 0 && (
+                  <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-full font-bold">
+                    ✓ เสร็จแล้ว {completedCount}
+                  </span>
+                )}
               </div>
               <p className="text-[11px] text-slate-400">ติดตามสถานะตัดเย็บ, สแกนบาร์โค้ดใบสั่งผลิต, และรับชำระยอดคงเหลือเมื่อลูกค้ามารับของ</p>
             </div>
@@ -1888,6 +2004,31 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => setStatusFilter('ACTIVE')}
+              className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition border ${
+                statusFilter === 'ACTIVE'
+                  ? 'bg-amber-600 text-white border-amber-400 shadow-sm'
+                  : 'bg-slate-800 text-amber-300 border-amber-500/40 hover:bg-slate-750'
+              }`}
+            >
+              📌 ยังไม่ส่งมอบ ({activeQueueCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setStatusFilter('DUE_SOON')}
+              className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition border flex items-center gap-1 ${
+                statusFilter === 'DUE_SOON'
+                  ? 'bg-orange-600 text-white border-orange-400 shadow-sm'
+                  : dueSoonOrders.length > 0
+                  ? 'bg-orange-950/70 text-orange-200 border-orange-500/60 hover:bg-orange-900/70 animate-pulse'
+                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-750'
+              }`}
+            >
+              <Bell className="w-3.5 h-3.5" />
+              <span>ใกล้นัดรับ ≤3 วัน ({dueSoonOrders.length})</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setStatusFilter('HOLD')}
               className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition border flex items-center gap-1 ${
                 statusFilter === 'HOLD'
@@ -1938,10 +2079,10 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
               className={`px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition border ${
                 statusFilter === 'COMPLETED'
                   ? 'bg-emerald-600 text-white border-emerald-500 shadow-sm'
-                  : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-750'
+                  : 'bg-slate-800 text-emerald-300 border-emerald-700/50 hover:bg-slate-750'
               }`}
             >
-              ✓ รับของครบแล้ว ({completedCount})
+              ✅ เสร็จเรียบร้อย ({completedCount})
             </button>
             <button
               type="button"
@@ -1963,6 +2104,72 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* 3-Day Upcoming Due Date Follow-Up Alert Banner (แจ้งเตือนติดตามช่าง/โรงงานล่วงหน้า 3 วัน) */}
+        {dueSoonOrders.length > 0 && (
+          <div className="mx-6 mt-3 p-3 bg-gradient-to-r from-orange-950/70 via-amber-950/60 to-rose-950/50 border border-orange-500/50 rounded-2xl flex flex-col gap-2 text-xs flex-shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-orange-500/25 border border-orange-400/50 flex items-center justify-center text-orange-300">
+                  <Bell className="w-4 h-4 animate-bounce" />
+                </div>
+                <div>
+                  <div className="font-black text-orange-200 flex flex-wrap items-center gap-2">
+                    <span>แจ้งเตือนคิวใกล้วันนัดรับ (ล่วงหน้า 3 วัน — เร่งติดตามช่าง/โรงงาน):</span>
+                    <span className="px-2 py-0.2 rounded-full bg-orange-500 text-slate-950 font-mono text-[11px] font-black">
+                      {dueSoonOrders.length} คิว
+                    </span>
+                  </div>
+                  <div className="text-[11px] text-amber-200/90 flex flex-wrap gap-2 mt-0.5">
+                    {overdueQueueCount > 0 && <span className="text-rose-300 font-bold">🚨 เกินกำหนด {overdueQueueCount} คิว</span>}
+                    {dueTodayQueueCount > 0 && <span className="text-amber-300 font-bold">🔥 นัดรับวันนี้ {dueTodayQueueCount} คิว</span>}
+                    {dueWithin3DaysCount > 0 && <span className="text-orange-200 font-bold">⏰ อีก 1–3 วัน {dueWithin3DaysCount} คิว</span>}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStatusFilter(statusFilter === 'DUE_SOON' ? 'ALL' : 'DUE_SOON')}
+                className="px-3 py-1.5 bg-orange-500 hover:bg-orange-400 text-slate-950 rounded-xl text-xs font-black transition flex items-center gap-1 shadow-sm"
+              >
+                <span>{statusFilter === 'DUE_SOON' ? 'ดูคิวงานทั้งหมด' : 'กรองเฉพาะคิวเร่งด่วน ≤3 วัน ➔'}</span>
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-1.5 pt-1 border-t border-orange-500/20">
+              {dueSoonOrders.slice(0, 6).map(uo => {
+                const diff = getDaysUntilDue(uo.dueDate) ?? 0;
+                const dueLabel = uo.dueDate ? new Date(uo.dueDate).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' }) : '-';
+                return (
+                  <button
+                    key={uo.id}
+                    type="button"
+                    onClick={() => setSearchTerm(uo.orderNo)}
+                    className={`px-2 py-1 rounded-lg text-[10.5px] font-bold border transition flex items-center gap-1.5 ${
+                      diff < 0
+                        ? 'bg-rose-950/80 text-rose-200 border-rose-500/50 hover:bg-rose-900'
+                        : diff === 0
+                        ? 'bg-amber-500/25 text-amber-200 border-amber-400/60 hover:bg-amber-500/35'
+                        : 'bg-slate-900/90 text-orange-200 border-orange-500/40 hover:bg-slate-800'
+                    }`}
+                    title="คลิกเพื่อค้นหาและดูคิวงานนี้ทันที"
+                  >
+                    <span className="font-mono text-amber-300">{uo.orderNo}</span>
+                    <span>{uo.customerName}</span>
+                    <span className="opacity-80">• นัดรับ {dueLabel}</span>
+                    <span className="px-1.5 rounded bg-black/30 font-mono text-[10px]">
+                      {diff < 0 ? `เลย ${Math.abs(diff)} วัน` : diff === 0 ? 'วันนี้!' : `อีก ${diff} วัน`}
+                    </span>
+                  </button>
+                );
+              })}
+              {dueSoonOrders.length > 6 && (
+                <span className="text-[10.5px] text-orange-300/90 self-center px-1">
+                  +{dueSoonOrders.length - 6} คิว...
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Accounts Receivable (AR) Summary KPI Banner */}
         {totalArAmount > 0 && (
@@ -1995,7 +2202,7 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
         )}
 
         {/* Content Body: Order Cards List */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-4">
+        <div className="p-6 overflow-y-auto flex-1 space-y-5">
           {filteredOrders.length === 0 ? (
             <div className="py-16 text-center text-slate-400 space-y-3">
               <Scissors className="w-12 h-12 mx-auto text-slate-600 opacity-60" />
@@ -2004,191 +2211,226 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                 สามารถสแกนบาร์โค้ดบนใบ A4 หรือคลิกปุ่ม "+ ออกใบสั่งตัดใหม่" ด้านบนเพื่อเริ่มสั่งตัด
               </p>
             </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {filteredOrders.map(order => {
-                const isHold = order.status === 'HOLD' || order.paymentType === 'HOLD';
-                const isPaidFull = !isHold && ((order.totalPrice > 0 && order.balanceDue <= 0) || order.status === 'COMPLETED');
-                const isReady = order.status === 'READY_FOR_PICKUP';
-                const isPending = order.status === 'PENDING_PRODUCTION';
-                const isInProd = order.status === 'IN_PRODUCTION';
+          ) : (() => {
+            const renderOrderCard = (order: CustomMadeOrder) => {
+              const isHold = order.status === 'HOLD' || order.paymentType === 'HOLD';
+              const isCompleted = order.status === 'COMPLETED';
+              const isPaidFull = !isHold && ((order.totalPrice > 0 && order.balanceDue <= 0) || isCompleted);
+              const isReady = order.status === 'READY_FOR_PICKUP';
+              const isInProd = order.status === 'IN_PRODUCTION';
+              const isShipping = order.deliveryMethod === 'SHIPPING_ADDRESS';
 
-                // Due date urgency check
-                const todayStr = new Date().toISOString().slice(0, 10);
-                const isDueToday = order.dueDate === todayStr;
-                const isOverdue = !isHold && order.dueDate < todayStr && !isPaidFull;
+              // Local-date due date urgency check (เตือนล่วงหน้า 3 วันก่อนนัดรับ)
+              const daysUntilDue = getDaysUntilDue(order.dueDate);
+              const isOverdue = !isCompleted && daysUntilDue !== null && daysUntilDue < 0;
+              const isDueToday = !isCompleted && daysUntilDue === 0;
+              const isDueWithin3Days = !isCompleted && daysUntilDue !== null && daysUntilDue >= 1 && daysUntilDue <= 3;
 
-                return (
-                  <div 
-                    key={order.id}
-                    className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between transition-all ${
-                      isHold
-                        ? 'bg-indigo-950/25 border-indigo-500/50 ring-1 ring-indigo-500/30'
-                        : isPaidFull 
-                        ? 'bg-slate-950/40 border-slate-800' 
-                        : isOverdue 
-                        ? 'bg-rose-950/20 border-rose-500/50 ring-1 ring-rose-500/30' 
-                        : isReady 
-                        ? 'bg-purple-950/20 border-purple-500/50 ring-1 ring-purple-500/30'
-                        : 'bg-slate-950/80 border-slate-800'
-                    }`}
-                  >
-                    {/* Top Row: Order No, Date, Status Badge */}
-                    <div>
-                      <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800">
-                        <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <span className="font-mono font-bold text-sm text-amber-400">{order.orderNo}</span>
-                            {(order.orderType === 'TEAM' || (order.teamMembers && order.teamMembers.length > 0)) && (
-                              <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-teal-500/20 text-teal-300 border border-teal-500/40 inline-flex items-center gap-1">
-                                <Users className="w-3 h-3" />
-                                <span>ทีม ({order.teamMembers?.length || 0} คน)</span>
-                              </span>
-                            )}
-                            <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
-                              isHold ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50' :
-                              order.status === 'COMPLETED' ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' :
-                              order.status === 'READY_FOR_PICKUP' ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 animate-pulse' :
-                              order.status === 'IN_PRODUCTION' ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' :
-                              'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                            }`}>
-                              {isHold ? '⏸️ พักไว้ / รอราคา' :
-                               order.status === 'COMPLETED' ? '✓ ส่งมอบแล้ว' :
-                               order.status === 'READY_FOR_PICKUP' ? '✨ พร้อมรับสินค้า' :
-                               order.status === 'IN_PRODUCTION' ? '🧵 กำลังตัดเย็บ' : '⏳ รอดำเนินการ'}
+              return (
+                <div 
+                  key={order.id}
+                  className={`rounded-2xl border p-4 sm:p-5 flex flex-col justify-between transition-all ${
+                    isCompleted
+                      ? 'bg-emerald-950/15 border-emerald-700/40 opacity-90'
+                      : isOverdue
+                      ? 'bg-rose-950/25 border-rose-500/60 ring-1 ring-rose-500/40'
+                      : isDueToday || isDueWithin3Days
+                      ? 'bg-orange-950/20 border-orange-500/60 ring-1 ring-orange-400/35'
+                      : isHold
+                      ? 'bg-indigo-950/25 border-indigo-500/50 ring-1 ring-indigo-500/30'
+                      : isReady
+                      ? 'bg-purple-950/20 border-purple-500/50 ring-1 ring-purple-500/30'
+                      : 'bg-slate-950/80 border-slate-800'
+                  }`}
+                >
+                  {/* Top Row: Order No, Date, Status Badge */}
+                  <div>
+                    <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800">
+                      <div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className={`font-mono font-bold text-sm ${isCompleted ? 'text-emerald-300' : 'text-amber-400'}`}>
+                            {order.orderNo}
+                          </span>
+                          {(order.orderType === 'TEAM' || (order.teamMembers && order.teamMembers.length > 0)) && (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-teal-500/20 text-teal-300 border border-teal-500/40 inline-flex items-center gap-1">
+                              <Users className="w-3 h-3" />
+                              <span>ทีม ({order.teamMembers?.length || 0} คน)</span>
                             </span>
-                          </div>
-                          <p className="text-[10px] text-slate-400 mt-0.5">
-                            ออกใบสั่ง: {new Date(order.createdAt).toLocaleDateString('th-TH')} • โดย {order.staffName}
-                          </p>
-                        </div>
-
-                        {/* Due Date Indicator */}
-                        <div className="text-right">
-                          <div className={`text-[11px] font-bold font-mono px-2 py-0.5 rounded-lg border inline-flex items-center gap-1 ${
-                            isOverdue ? 'bg-rose-500/20 text-rose-300 border-rose-500/40 animate-bounce' :
-                            isDueToday ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 font-black' :
-                            'bg-slate-800 text-slate-300 border-slate-700'
+                          )}
+                          <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold border ${
+                            isCompleted ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60' :
+                            isHold ? 'bg-indigo-500/25 text-indigo-200 border-indigo-400/50' :
+                            order.status === 'READY_FOR_PICKUP' ? 'bg-purple-500/20 text-purple-300 border-purple-500/40 animate-pulse' :
+                            order.status === 'IN_PRODUCTION' ? 'bg-sky-500/20 text-sky-300 border-sky-500/40' :
+                            'bg-amber-500/20 text-amber-300 border-amber-500/40'
                           }`}>
-                            <Calendar className="w-3 h-3" />
-                            <span>นัดรับ: {order.dueDate ? `${new Date(order.dueDate).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })} (${order.dueDate.split('-').reverse().join('/')})` : '-'}</span>
-                          </div>
-                          {isOverdue && (
-                            <span className="text-[9px] text-rose-400 font-bold block mt-0.5">🚨 เกินกำหนดรับ</span>
-                          )}
-                          {isDueToday && (
-                            <span className="text-[9px] text-amber-400 font-bold block mt-0.5">⚠️ ครบกำหนดวันนี้</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Customer & Item Description */}
-                      <div className="py-3 space-y-2 text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="text-slate-300 flex items-center gap-1.5 font-bold">
-                            <User className="w-3.5 h-3.5 text-amber-400" />
-                            <span>{order.customerName}</span>
-                          </span>
-                          <a 
-                            href={`tel:${order.customerPhone}`}
-                            className="font-mono text-slate-400 hover:text-amber-300 flex items-center gap-1"
-                          >
-                            <Phone className="w-3 h-3 text-emerald-400" />
-                            <span>{order.customerPhone}</span>
-                          </a>
-                        </div>
-
-                        <div className="p-2.5 bg-slate-900 rounded-xl border border-slate-800/80 flex items-start gap-2.5">
-                          {order.referenceImageUrl ? (
-                            <img 
-                              src={order.referenceImageUrl} 
-                              alt="Mockup" 
-                              className="w-12 h-12 rounded-lg object-cover border border-slate-700 flex-shrink-0"
-                            />
-                          ) : (
-                            <div className="w-12 h-12 rounded-lg bg-slate-800 flex items-center justify-center text-slate-500 flex-shrink-0">
-                              <Scissors className="w-5 h-5 text-amber-400" />
-                            </div>
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="font-bold text-white text-xs truncate">
-                              {order.itemDescription}
-                            </div>
-                            <div className="text-[10px] text-amber-300 mt-0.5 truncate flex items-center gap-1.5 flex-wrap">
-                              <span>ผ้า: {order.fabricType || 'ตามที่กำหนด'} • {order.qty} ชิ้น</span>
-                              {order.sizeMode === 'STANDARD' && (
-                                <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.2 rounded font-mono font-bold">
-                                  ไซส์ {order.standardSize || 'Free Size'}
-                                </span>
-                              )}
-                              {order.items && order.items.length > 1 && (
-                                <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 px-1.5 py-0.2 rounded font-bold">
-                                  {order.items.length} รายการ
-                                </span>
-                              )}
-                            </div>
-                            <div className="text-[10px] text-slate-400 truncate">
-                              รับมอบ: {order.deliveryMethod === 'PICKUP_SHOP' ? '🏪 หน้าร้าน' : `🚚 พัสดุ: ${order.shippingAddress || ''}`}
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Payment Summary Box */}
-                      <div className="p-2.5 bg-slate-900/60 rounded-xl border border-slate-800 text-xs space-y-1">
-                        <div className="flex justify-between text-slate-400 text-[11px]">
-                          <span>ยอดสั่งผลิตรวม:</span>
-                          <span className="font-mono text-slate-200">
-                            {order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()}` : 'รอสรุปราคา'}
+                            {isCompleted ? '✅ เสร็จเรียบร้อย (ส่งมอบแล้ว)' :
+                             isHold ? '⏸️ พักไว้ / รอราคา' :
+                             order.status === 'READY_FOR_PICKUP' ? '✨ พร้อมรับสินค้า' :
+                             order.status === 'IN_PRODUCTION' ? '🧵 กำลังตัดเย็บ' : '⏳ รอดำเนินการ'}
                           </span>
                         </div>
-                        {isHold ? (
-                          <>
-                            <div className="flex justify-between text-indigo-300 text-[11px]">
-                              <span>สถานะการชำระ:</span>
-                              <span className="font-bold">⏸️ พักบิลไว้ก่อน (ยังไม่คิดเงินเข้ากะ)</span>
-                            </div>
-                            <div className="flex justify-between items-baseline pt-1 border-t border-slate-800 font-bold">
-                              <span className="text-indigo-300">ยอดที่ต้องดำเนินการ:</span>
-                              <span className="text-sm font-mono font-black text-indigo-300">
-                                {order.totalPrice > 0 ? `รอรับชำระ ฿${order.totalPrice.toLocaleString()}` : 'รอใส่ราคา & คิดเงิน'}
-                              </span>
-                            </div>
-                          </>
+                        <p className="text-[10px] text-slate-400 mt-0.5">
+                          ออกใบสั่ง: {new Date(order.createdAt).toLocaleDateString('th-TH')} • โดย {order.staffName}
+                        </p>
+                      </div>
+
+                      {/* Due Date & 3-Day Alert Indicator */}
+                      <div className="text-right shrink-0">
+                        <div className={`text-[11px] font-bold font-mono px-2 py-0.5 rounded-lg border inline-flex items-center gap-1 ${
+                          isCompleted
+                            ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/50'
+                            : isOverdue
+                            ? 'bg-rose-500/25 text-rose-200 border-rose-500/60 animate-bounce'
+                            : isDueToday
+                            ? 'bg-amber-500/25 text-amber-200 border-amber-400/70 font-black'
+                            : isDueWithin3Days
+                            ? 'bg-orange-500/25 text-orange-200 border-orange-400/70 font-black'
+                            : 'bg-slate-800 text-slate-300 border-slate-700'
+                        }`}>
+                          <Calendar className="w-3 h-3" />
+                          <span>
+                            นัดรับ: {order.dueDate
+                              ? `${new Date(order.dueDate).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })} (${order.dueDate.split('-').reverse().join('/')})`
+                              : 'ยังไม่ระบุ'}
+                          </span>
+                        </div>
+                        {isCompleted ? (
+                          <span className="text-[9.5px] text-emerald-400 font-bold block mt-0.5">
+                            ✓ ส่งมอบแล้ว{order.finalPaidAt ? ` (${new Date(order.finalPaidAt).toLocaleDateString('th-TH', { day: 'numeric', month: 'short' })})` : ''}
+                          </span>
+                        ) : isOverdue ? (
+                          <span className="text-[9.5px] text-rose-300 font-black block mt-0.5">
+                            🚨 เกินกำหนดรับ {Math.abs(daysUntilDue!)} วัน (เร่งตามช่าง!)
+                          </span>
+                        ) : isDueToday ? (
+                          <span className="text-[9.5px] text-amber-300 font-black block mt-0.5">
+                            🔥 ครบกำหนดวันนี้! (เร่งเช็คของ)
+                          </span>
+                        ) : isDueWithin3Days ? (
+                          <span className="text-[9.5px] text-orange-300 font-black block mt-0.5">
+                            ⏰ ใกล้นัดรับ! อีก {daysUntilDue} วัน (ตามช่าง/โรงงาน)
+                          </span>
+                        ) : daysUntilDue !== null ? (
+                          <span className="text-[9.5px] text-slate-400 block mt-0.5">
+                            อีก {daysUntilDue} วันถึงวันนัดรับ
+                          </span>
                         ) : (
-                          <>
-                            {order.paymentType === 'FULL' || (order.totalPrice > 0 && order.depositAmount >= order.totalPrice) ? (
-                              <div className="flex justify-between text-emerald-400 text-[11px]">
-                                <span>สถานะการชำระ:</span>
-                                <span className="font-mono font-bold">✓ ชำระเต็ม 100% ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
-                              </div>
-                            ) : (
-                              <div className="flex justify-between text-emerald-400 text-[11px]">
-                                <span>เงินมัดจำ (ชำระแล้ว):</span>
-                                <span className="font-mono font-bold">฿{order.depositAmount.toLocaleString()} ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
-                              </div>
-                            )}
-                            <div className="flex justify-between items-baseline pt-1 border-t border-slate-800 font-bold">
-                              <span className={isPaidFull ? 'text-emerald-400' : 'text-rose-400'}>
-                                {isPaidFull ? '✓ ชำระครบถ้วน 100%' : 'ยอดค้างชำระคงเหลือ:'}
-                              </span>
-                              <span className={`text-base font-mono font-black ${isPaidFull ? 'text-emerald-400' : 'text-rose-400'}`}>
-                                ฿{order.balanceDue.toLocaleString()}
-                              </span>
-                            </div>
-                          </>
+                          <span className="text-[9.5px] text-slate-500 block mt-0.5">
+                            (กดแก้ไขเพื่อใส่วันนัดรับ)
+                          </span>
                         )}
                       </div>
                     </div>
 
-                    {/* Bottom Action Buttons */}
-                    <div className="pt-3 mt-3 border-t border-slate-800 space-y-2">
-                      {/* Status pipeline selector */}
-                      <div className="flex items-center gap-1 text-[10px]">
+                    {/* Customer & Item Description */}
+                    <div className="py-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-300 flex items-center gap-1.5 font-bold">
+                          <User className="w-3.5 h-3.5 text-amber-400" />
+                          <span>{order.customerName}</span>
+                        </span>
+                        <a 
+                          href={`tel:${order.customerPhone}`}
+                          className="font-mono text-slate-400 hover:text-amber-300 flex items-center gap-1"
+                        >
+                          <Phone className="w-3 h-3 text-emerald-400" />
+                          <span>{order.customerPhone}</span>
+                        </a>
+                      </div>
+
+                      <div className="p-2.5 bg-slate-900 rounded-xl border border-slate-800/80 flex items-start gap-2.5">
+                        {order.referenceImageUrl ? (
+                          <img 
+                            src={order.referenceImageUrl} 
+                            alt="Mockup" 
+                            className="w-12 h-12 rounded-lg object-cover border border-slate-700 flex-shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-lg bg-slate-800 flex items-center justify-center text-slate-500 flex-shrink-0">
+                            <Scissors className="w-5 h-5 text-amber-400" />
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-white text-xs truncate">
+                            {order.itemDescription}
+                          </div>
+                          <div className="text-[10px] text-amber-300 mt-0.5 truncate flex items-center gap-1.5 flex-wrap">
+                            <span>ผ้า: {order.fabricType || 'ตามที่กำหนด'} • {order.qty} ชิ้น</span>
+                            {order.sizeMode === 'STANDARD' && (
+                              <span className="bg-amber-500/20 text-amber-300 border border-amber-500/40 px-1.5 py-0.2 rounded font-mono font-bold">
+                                ไซส์ {order.standardSize || 'Free Size'}
+                              </span>
+                            )}
+                            {order.items && order.items.length > 1 && (
+                              <span className="bg-sky-500/20 text-sky-300 border border-sky-500/40 px-1.5 py-0.2 rounded font-bold">
+                                {order.items.length} รายการ
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            รับมอบ: {isShipping ? `🚚 พัสดุ: ${order.shippingAddress || ''}` : '🏪 หน้าร้าน'}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Payment Summary Box */}
+                    <div className="p-2.5 bg-slate-900/60 rounded-xl border border-slate-800 text-xs space-y-1">
+                      <div className="flex justify-between text-slate-400 text-[11px]">
+                        <span>ยอดสั่งผลิตรวม:</span>
+                        <span className="font-mono text-slate-200">
+                          {order.totalPrice > 0 ? `฿${order.totalPrice.toLocaleString()}` : 'รอสรุปราคา'}
+                        </span>
+                      </div>
+                      {isHold ? (
+                        <>
+                          <div className="flex justify-between text-indigo-300 text-[11px]">
+                            <span>สถานะการชำระ:</span>
+                            <span className="font-bold">⏸️ พักบิลไว้ก่อน (ยังไม่คิดเงินเข้ากะ)</span>
+                          </div>
+                          <div className="flex justify-between items-baseline pt-1 border-t border-slate-800 font-bold">
+                            <span className="text-indigo-300">ยอดที่ต้องดำเนินการ:</span>
+                            <span className="text-sm font-mono font-black text-indigo-300">
+                              {order.totalPrice > 0 ? `รอรับชำระ ฿${order.totalPrice.toLocaleString()}` : 'รอใส่ราคา & คิดเงิน'}
+                            </span>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          {order.paymentType === 'FULL' || (order.totalPrice > 0 && order.depositAmount >= order.totalPrice) ? (
+                            <div className="flex justify-between text-emerald-400 text-[11px]">
+                              <span>สถานะการชำระ:</span>
+                              <span className="font-mono font-bold">✓ ชำระเต็ม 100% ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
+                            </div>
+                          ) : (
+                            <div className="flex justify-between text-emerald-400 text-[11px]">
+                              <span>เงินมัดจำ (ชำระแล้ว):</span>
+                              <span className="font-mono font-bold">฿{order.depositAmount.toLocaleString()} ({order.depositPaymentMethod === 'PROMPTPAY' ? 'PromptPay' : 'เงินสด'})</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between items-baseline pt-1 border-t border-slate-800 font-bold">
+                            <span className={isPaidFull ? 'text-emerald-400' : 'text-rose-400'}>
+                              {isPaidFull ? '✓ ชำระครบถ้วน 100%' : 'ยอดค้างชำระคงเหลือ:'}
+                            </span>
+                            <span className={`text-base font-mono font-black ${isPaidFull ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              ฿{order.balanceDue.toLocaleString()}
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Bottom Action Buttons */}
+                  <div className="pt-3 mt-3 border-t border-slate-800 space-y-2">
+                    {/* Status pipeline selector */}
+                    <div className="flex items-center justify-between gap-1 flex-wrap text-[10px]">
+                      <div className="flex items-center gap-1 flex-wrap">
                         <span className="text-slate-400 text-[9px] mr-1">สถานะงาน:</span>
                         {isHold ? (
                           <span className="text-indigo-300 font-bold">⏸️ พักไว้รอสรุปราคา / รอรับชำระเงินเข้ากะ</span>
-                        ) : order.status !== 'COMPLETED' ? (
+                        ) : !isCompleted ? (
                           <>
                             <button
                               type="button"
@@ -2208,124 +2450,222 @@ export const CustomOrderQueueModal: React.FC<CustomOrderQueueModalProps> = ({
                             >
                               ✨ พร้อมรับ
                             </button>
+                            {order.balanceDue <= 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleMarkAsDelivered(order)}
+                                className="px-2 py-1 rounded-lg font-bold transition border bg-emerald-950/80 hover:bg-emerald-600 text-emerald-300 hover:text-white border-emerald-500/50"
+                                title="ยืนยันส่งมอบ/รับสินค้าแล้ว เพื่อตัดออกจากคิวค้าง"
+                              >
+                                ✅ ส่งมอบแล้ว
+                              </button>
+                            )}
                           </>
                         ) : (
-                          <span className="text-emerald-400 font-bold">✓ งานเสร็จสมบูรณ์แล้ว</span>
+                          <span className="text-emerald-300 font-bold">✅ เสร็จเรียบร้อย (ส่งมอบแล้ว)</span>
                         )}
                       </div>
 
-                      {/* Print, Download & Edit Work Order Row */}
-                      <div className="flex items-center gap-1.5 pt-1">
+                      {isCompleted && (
                         <button
                           type="button"
-                          onClick={() => handleStartEditOrder(order)}
-                          className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition border border-slate-700 shadow-xs"
-                          title="แก้ไขรายละเอียดใบสั่งตัด / ใส่ราคา / ที่อยู่จัดส่ง"
+                          onClick={() => handleRevertCompleted(order)}
+                          className="px-2 py-0.5 bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-amber-300 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 border border-slate-700 transition"
+                          title="ย้อนสถานะกลับเข้าคิวพร้อมรับ (กรณีเผลอกดส่งมอบผิด)"
                         >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>✏️ แก้ไข</span>
+                          <RotateCcw className="w-2.5 h-2.5" />
+                          <span>ย้อนเข้าคิว</span>
                         </button>
+                      )}
+                    </div>
 
+                    {/* Print, Download & Edit Work Order Row */}
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditOrder(order)}
+                        className="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition border border-slate-700 shadow-xs"
+                        title="แก้ไขรายละเอียดใบสั่งตัด / ใส่ราคา / วันนัดรับ / ที่อยู่จัดส่ง"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        <span>✏️ แก้ไข</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handlePrintWorkOrderA4(order)}
+                        className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition border border-slate-700"
+                        title="พิมพ์ใบสั่งตัดขนาด A4"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>🖨️ ใบ A4</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReceiptOrder(order);
+                          setReceiptPhase(
+                            isHold ? 'HOLD' :
+                            isCompleted ? 'FINAL_PICKUP' :
+                            (order.paymentType === 'FULL' || (order.totalPrice > 0 && order.depositAmount >= order.totalPrice) ? 'FULL' : 'DEPOSIT')
+                          );
+                          setIsReceiptModalOpen(true);
+                        }}
+                        className="flex-1 py-1.5 px-2 bg-sky-950/80 hover:bg-sky-900 text-sky-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition border border-sky-600/40"
+                        title="พิมพ์สลิปใบเสร็จรับเงิน (58/80mm) แนบพร้อมใบสั่งตัดหรือให้ลูกค้า"
+                      >
+                        <Printer className="w-3.5 h-3.5" />
+                        <span>🧾 สลิป</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadWorkOrderA4(order)}
+                        className="p-1.5 bg-slate-800 hover:bg-slate-700 text-emerald-400 rounded-xl text-[11px] font-bold flex items-center justify-center transition border border-slate-700"
+                        title="บันทึก PDF / HTML"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setOrderToDelete(order)}
+                        className="p-1.5 px-2 bg-rose-950/70 hover:bg-rose-900 text-rose-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition border border-rose-800/60 shadow-xs"
+                        title="ลบงานสั่งตัดนี้ (หักเงินออกจากกะและยอดขายรวม)"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>ลบ</span>
+                      </button>
+                    </div>
+
+                    {/* Main Action Buttons */}
+                    <div className="flex items-center gap-2 pt-0.5">
+                      {isHold ? (
                         <button
                           type="button"
-                          onClick={() => handlePrintWorkOrderA4(order)}
-                          className="flex-1 py-1.5 px-2 bg-slate-800 hover:bg-slate-700 text-amber-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition border border-slate-700"
-                          title="พิมพ์ใบสั่งตัดขนาด A4"
+                          onClick={() => handleStartEditOrder(order, 'DEPOSIT')}
+                          className="flex-1 py-2 px-3 bg-gradient-to-r from-indigo-600 to-violet-700 hover:from-indigo-700 hover:to-violet-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-lg transition active:scale-95"
                         >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>🖨️ ใบ A4</span>
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>💰 ใส่ราคา &amp; คิดเงินเข้ากะ (พิมพ์ให้ลูกค้า)</span>
                         </button>
-
+                      ) : order.balanceDue > 0 ? (
                         <button
                           type="button"
                           onClick={() => {
-                            setReceiptOrder(order);
-                            setReceiptPhase(
-                              isHold ? 'HOLD' :
-                              order.status === 'COMPLETED' ? 'FINAL_PICKUP' :
-                              (order.paymentType === 'FULL' || (order.totalPrice > 0 && order.depositAmount >= order.totalPrice) ? 'FULL' : 'DEPOSIT')
-                            );
-                            setIsReceiptModalOpen(true);
+                            setSelectedOrderForSettlement(order);
+                            setSettlementSuccessOrder(null);
+                            setSettlementPaymentMethod('PROMPTPAY');
+                            setCashTendered(order.balanceDue.toString());
                           }}
-                          className="flex-1 py-1.5 px-2 bg-sky-950/80 hover:bg-sky-900 text-sky-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1.5 transition border border-sky-600/40"
-                          title="พิมพ์สลิปใบเสร็จรับเงิน (58/80mm) แนบพร้อมใบสั่งตัดหรือให้ลูกค้า"
+                          className="flex-1 py-2 px-3 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-lg transition active:scale-95"
                         >
-                          <Printer className="w-3.5 h-3.5" />
-                          <span>🧾 สลิป</span>
+                          <CreditCard className="w-3.5 h-3.5" />
+                          <span>💰 ชำระยอดคงเหลือ (฿{order.balanceDue.toLocaleString()}) &amp; ส่งมอบ</span>
                         </button>
-
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadWorkOrderA4(order)}
-                          className="p-1.5 bg-slate-800 hover:bg-slate-700 text-emerald-400 rounded-xl text-[11px] font-bold flex items-center justify-center transition border border-slate-700"
-                          title="บันทึก PDF / HTML"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => setOrderToDelete(order)}
-                          className="p-1.5 px-2 bg-rose-950/70 hover:bg-rose-900 text-rose-300 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition border border-rose-800/60 shadow-xs"
-                          title="ลบงานสั่งตัดนี้ (หักเงินออกจากกะและยอดขายรวม)"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>ลบ</span>
-                        </button>
-                      </div>
-
-                      {/* Main Action Buttons */}
-                      <div className="flex items-center gap-2 pt-0.5">
-                        {isHold ? (
+                      ) : !isCompleted ? (
+                        <>
                           <button
                             type="button"
-                            onClick={() => handleStartEditOrder(order, 'DEPOSIT')}
-                            className="flex-1 py-2 px-3 bg-gradient-to-r from-indigo-600 to-violet-700 hover:from-indigo-700 hover:to-violet-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-lg transition active:scale-95"
+                            onClick={() => handleMarkAsDelivered(order)}
+                            className="flex-1 py-2 px-3 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-lg transition active:scale-95"
+                            title="ยืนยันว่าลูกค้ามารับสินค้าหรือจัดส่งให้แล้ว ตัดออกจากคิวคงค้างและย้ายลงด้านล่าง"
                           >
-                            <CreditCard className="w-3.5 h-3.5" />
-                            <span>💰 ใส่ราคา &amp; คิดเงินเข้ากะ (พิมพ์ให้ลูกค้า)</span>
+                            <PackageCheck className="w-4 h-4" />
+                            <span>{isShipping ? '🚚 ยืนยันจัดส่งให้ลูกค้าแล้ว (ตัดคิว)' : '✅ ยืนยันรับสินค้า / ส่งมอบแล้ว (ตัดคิว)'}</span>
                           </button>
-                        ) : order.balanceDue > 0 ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedOrderForSettlement(order);
-                              setSettlementSuccessOrder(null);
-                              setSettlementPaymentMethod('PROMPTPAY');
-                              setCashTendered(order.balanceDue.toString());
-                            }}
-                            className="flex-1 py-2 px-3 bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-lg transition active:scale-95"
-                          >
-                            <CreditCard className="w-3.5 h-3.5" />
-                            <span>💰 ชำระยอดคงเหลือ (฿{order.balanceDue.toLocaleString()}) &amp; ส่งมอบ</span>
-                          </button>
-                        ) : (
                           <button
                             type="button"
                             onClick={() => handlePrintCompletedA4(order)}
-                            className="flex-1 py-2 px-3 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
+                            title="พิมพ์ใบเสร็จส่งมอบ (A4)"
+                            className="p-2 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-xs font-bold transition border border-slate-700"
                           >
-                            <Printer className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>🖨️ พิมพ์ใบเสร็จส่งมอบ (A4)</span>
+                            <Printer className="w-4 h-4" />
                           </button>
-                        )}
-
+                        </>
+                      ) : (
                         <button
                           type="button"
-                          onClick={() => setViewingMeasurementOrder(order)}
-                          title="ดูสัดส่วนวัดตัว & หุ่นจำลอง"
-                          className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition border border-slate-700"
+                          onClick={() => handlePrintCompletedA4(order)}
+                          className="flex-1 py-2 px-3 bg-slate-800 hover:bg-slate-700 text-emerald-300 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition border border-emerald-700/40"
                         >
-                          <Eye className="w-4 h-4" />
+                          <Printer className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>🖨️ พิมพ์ใบเสร็จส่งมอบ (A4)</span>
                         </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => setViewingMeasurementOrder(order)}
+                        title="ดูสัดส่วนวัดตัว & หุ่นจำลอง"
+                        className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition border border-slate-700"
+                      >
+                        <Eye className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                </div>
+              );
+            };
+
+            if (statusFilter === 'ALL') {
+              return (
+                <div className="space-y-6">
+                  {/* Top Zone: Undelivered / Active Queue */}
+                  {filteredActiveList.length > 0 ? (
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between text-xs px-1">
+                        <span className="font-black text-amber-300 flex items-center gap-1.5">
+                          <Clock className="w-4 h-4" />
+                          <span>📌 คิวงานที่ยังไม่ส่งมอบ ({filteredActiveList.length} รายการ) — เรียงตามวันนัดรับใกล้ที่สุดขึ้นก่อน</span>
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {filteredActiveList.map(renderOrderCard)}
                       </div>
                     </div>
+                  ) : (
+                    <div className="p-6 bg-emerald-950/20 border border-emerald-700/40 rounded-2xl text-center text-xs text-emerald-300 font-bold">
+                      🎉 ไม่มีคิวงานสั่งตัดค้างส่งมอบในขณะนี้
+                    </div>
+                  )}
 
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  {/* Bottom Zone: Completed / Delivered Archive */}
+                  {filteredCompletedList.length > 0 && (
+                    <div className="pt-4 border-t-2 border-dashed border-slate-700/80 space-y-3">
+                      <button
+                        type="button"
+                        onClick={() => setShowCompletedBottom(prev => !prev)}
+                        className="w-full p-2.5 px-4 bg-emerald-950/30 hover:bg-emerald-950/50 border border-emerald-700/40 rounded-xl flex items-center justify-between text-xs font-bold text-emerald-300 transition"
+                      >
+                        <span className="flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+                          <span>✅ รายการที่ส่งมอบ / เสร็จเรียบร้อยแล้ว ({filteredCompletedList.length} รายการ)</span>
+                        </span>
+                        <span className="text-[11px] text-emerald-400/90">
+                          {showCompletedBottom ? 'ซ่อนรายการด้านล่าง ▲' : 'คลิกดูรายการที่เสร็จแล้ว ▼'}
+                        </span>
+                      </button>
+
+                      {showCompletedBottom && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          {filteredCompletedList.map(renderOrderCard)}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {filteredOrders.map(renderOrderCard)}
+              </div>
+            );
+          })()}
         </div>
 
         {/* Footer */}
