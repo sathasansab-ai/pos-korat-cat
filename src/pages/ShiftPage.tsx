@@ -132,12 +132,12 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
     setAllOpenShifts(openList);
   };
 
-  const refreshLiveShift = async () => {
+  const refreshLiveShift = async (syncFromCloud = false) => {
     setIsRefreshing(true);
     try {
-      if (navigator.onLine) {
-        // ดึงเฉพาะกะและบิลขายล่าสุด (ไม่โหลดภาพสินค้าและภาพสไลด์ซ้ำ ประหยัด Egress >95%)
-        await CloudSync.pullTransactionsOnly(false).catch(() => {});
+      // โหลดจากเครื่องหน้าร้านทันที (0 Egress) — ดึงจาก Cloud เฉพาะเมื่อกดปุ่ม "รีเฟรชยอดเงิน (Cloud)"
+      if (syncFromCloud && navigator.onLine) {
+        await CloudSync.pullTransactionsOnly(true).catch(() => {});
       }
     } finally {
       setIsRefreshing(false);
@@ -228,7 +228,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   };
 
   useEffect(() => {
-    refreshLiveShift();
+    refreshLiveShift(false);
   }, [activeShift]);
 
   // Open Shift
@@ -250,7 +250,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
     await db.shifts.add(newShift);
     await CloudSync.pushShift(newShift);
     onShiftUpdated();
-    refreshLiveShift();
+    refreshLiveShift(false);
   };
 
   const currentShift = liveShift || activeShift;
@@ -287,7 +287,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
     setClosingCash('');
     setClosingNotes('');
     onShiftUpdated();
-    refreshLiveShift();
+    refreshLiveShift(false);
   };
 
   const handlePrintSlip = () => {
@@ -404,7 +404,7 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
           {currentShift && (
             <button
               type="button"
-              onClick={refreshLiveShift}
+              onClick={() => refreshLiveShift(true)}
               disabled={isRefreshing}
               className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition disabled:opacity-50"
             >

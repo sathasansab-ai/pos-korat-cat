@@ -41,19 +41,19 @@ export const StockCheckerPage: React.FC = () => {
   // Detail Modal
   const [selectedVariant, setSelectedVariant] = useState<ProductVariant | null>(null);
 
-  // Load Variants from local IndexedDB and lightweight stock-only sync from Cloud (saves >99% Supabase Egress)
-  const loadData = async (forceCloud = false) => {
+  // โหมด Manual / On-Demand Sync (จะใช้ค่อยกดดึง เพื่อไม่ให้กิน Supabase Egress)
+  const loadData = async (pullFromCloud = false) => {
     try {
       const localVariants = await db.variants.toArray();
       setVariants(localVariants);
       const localSettings = await db.settings.get('current_store_settings');
       if (localSettings) setSettings(localSettings);
 
-      if (navigator.onLine && (forceCloud || document.visibilityState === 'visible')) {
+      // ดึงจาก Cloud เฉพาะตอนที่ผู้ใช้กดปุ่ม "ดึงสต็อกล่าสุด" เท่านั้น (ไม่ยิงออโต้ ไม่ตั้ง Timer!)
+      if (pullFromCloud && navigator.onLine) {
         setIsSyncing(true);
-        // ดึงภาพสินค้าจาก Cloud เฉพาะครั้งแรกที่เครื่องยังไม่มีข้อมูล (หรือกดรีเฟรชตอนไม่มีรูป) รอบถัดไปดึงเฉพาะตัวเลขสต็อก (~15KB แทน 20MB+)
         const hasAnyImageLocally = localVariants.some(v => Boolean(v.imageUrl));
-        const shouldFetchImages = localVariants.length === 0 || (forceCloud && !hasAnyImageLocally);
+        const shouldFetchImages = localVariants.length === 0 || !hasAnyImageLocally;
         const res = await CloudSync.pullStockOnly(shouldFetchImages).catch(() => ({ success: false, count: 0 }));
         if (res.success) {
           const freshVariants = await db.variants.toArray();
@@ -70,14 +70,8 @@ export const StockCheckerPage: React.FC = () => {
   };
 
   useEffect(() => {
-    loadData(true);
-    // รีเฟรชเฉพาะตัวเลขสต็อกทุก 60 วินาที (เฉพาะเมื่อเปิดหน้าจอนี้อยู่) เพื่อประหยัด Supabase Egress >98%
-    const timer = setInterval(() => {
-      if (navigator.onLine && document.visibilityState === 'visible') {
-        loadData(false);
-      }
-    }, 60000);
-    return () => clearInterval(timer);
+    // โหลดจากข้อมูลในเครื่องทันที (0 Egress) — ปิดการดึงอัตโนมัติทุก Timer
+    loadData(false);
   }, []);
 
   // Extract all categories and sizes
@@ -178,23 +172,22 @@ export const StockCheckerPage: React.FC = () => {
                 </span>
               </div>
               <p className="text-[11px] text-amber-300/80 truncate">
-                ระบบค้นหาและตรวจสอบสต็อกสดหน้าร้านสำหรับ iPad / แท็บเล็ต
+                โหมดประหยัด Cloud (Manual Sync) • กดปุ่ม "ดึงสต็อกล่าสุด" เมื่อต้องการอัปเดต{lastSyncTime ? ` (อัปเดตเมื่อ ${lastSyncTime})` : ''}
               </p>
             </div>
           </div>
 
-          {/* Sync Status Button */}
+          {/* Manual On-Demand Sync Button */}
           <div className="flex items-center gap-2 flex-shrink-0">
             <button
               type="button"
               onClick={() => loadData(true)}
               disabled={isSyncing}
-              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 text-xs font-bold rounded-xl border border-slate-700 flex items-center gap-1.5 transition active:scale-95 disabled:opacity-50"
-              title="ดึงสต็อกสดล่าสุดจาก Cloud ทันที"
+              className="px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-slate-950 text-xs font-black rounded-xl border border-amber-400 flex items-center gap-1.5 transition active:scale-95 disabled:opacity-50 shadow-sm"
+              title="กดเพื่อดึงสต็อกล่าสุดจาก Cloud (ระบบปิดการดึงอัตโนมัติเพื่อประหยัด Egress)"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin text-amber-400' : ''}`} />
-              <span className="hidden sm:inline">{isSyncing ? 'กำลังซิงค์...' : 'อัปเดตสด'}</span>
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? 'animate-spin' : ''}`} />
+              <span>{isSyncing ? 'กำลังดึง...' : 'ดึงสต็อกล่าสุด (Cloud)'}</span>
             </button>
           </div>
         </div>

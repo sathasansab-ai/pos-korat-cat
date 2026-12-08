@@ -63,9 +63,6 @@ export function App() {
     search.includes('checkin=true');
 
   const refreshShift = async () => {
-    if (navigator.onLine) {
-      await CloudSync.pullShifts().catch(() => {});
-    }
     const shift = await db.shifts.where({ status: 'OPEN' }).last();
     setActiveShift(shift || null);
   };
@@ -88,14 +85,7 @@ export function App() {
     const init = async () => {
       await seedInitialData();
 
-      // ดึงการตั้งค่าล่าสุดรวมถึงรหัส PIN แอดมิน กะพนักงาน และพนักงานจาก Cloud ก่อนแสดงหน้าจอ Login
-      if (navigator.onLine) {
-        await Promise.all([
-          CloudSync.pullStoreSettings().catch(() => {}),
-          CloudSync.pullShifts().catch(() => {})
-        ]);
-      }
-
+      // โหลดจากข้อมูลในเครื่องทันที (Offline-First / 0 Egress — จะดึงจาก Cloud เมื่อผู้ใช้กดปุ่มซิงค์เองเท่านั้น)
       const settings = await db.settings.get('current_store_settings');
       if (settings) setStoreSettings(settings);
 
@@ -114,7 +104,7 @@ export function App() {
     init();
 
     const handleOnline = async () => {
-      // เมื่อเน็ตกลับมา ให้ส่งเฉพาะบิลที่ค้างซิงค์และดึงเฉพาะรายการขาย (ไม่ยิง Push/Pull ภาพทั้งฐานข้อมูลซ้ำ)
+      // เมื่อเน็ตกลับมา ให้ส่งเฉพาะบิลที่ค้างซิงค์ขึ้น Cloud (Ingress ~0 Egress) โดยไม่ดึงข้อมูลก้อนใหญ่ลงมาซ้ำ
       try {
         const unsynced = await db.orders.filter(o => o.isSynced === false).toArray();
         for (const uo of unsynced) {
@@ -122,7 +112,6 @@ export function App() {
           await db.orders.update(uo.id, { isSynced: true });
         }
       } catch {}
-      CloudSync.pullTransactionsOnly(false).catch(() => {});
     };
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
@@ -170,10 +159,7 @@ export function App() {
           if (user.role === 'INVENTORY') {
             setActiveTab('inventory');
           }
-          // Sync latest data from cloud automatically when online
-          if (navigator.onLine) {
-            CloudSync.pullFromCloud().catch(err => console.warn('Background pull error:', err));
-          }
+          // ปิดการดึง Cloud อัตโนมัติตอน Login เพื่อประหยัด Supabase Egress (ใช้ปุ่ม Cloud Sync เมื่อต้องการดึงข้อมูลข้ามเครื่อง)
         }}
       />
     );

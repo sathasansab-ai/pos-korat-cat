@@ -228,9 +228,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ currentUser }) => 
 
   const updatePendingCount = async () => {
     try {
-      if (navigator.onLine) {
-        await CloudSync.syncTransfersOnly().catch(() => {});
-      }
+      // อ่านจำนวนใบโอนจาก IndexedDB ในเครื่องโดยตรง (0 Egress — ปิดการยิง Cloud อัตโนมัติ)
       let allTransfers = await db.transfers.toArray();
       // รวบรวม transferNo ที่ได้รับการตรวจรับเสร็จสมบูรณ์แล้ว (COMPLETED)
       const completedNos = new Set(
@@ -308,14 +306,7 @@ export const InventoryPage: React.FC<InventoryPageProps> = ({ currentUser }) => 
     loadVariants();
     setBarcodeQueue(BarcodeQueueService.getQueue());
     const unsubscribeQueue = BarcodeQueueService.subscribe(q => setBarcodeQueue(q));
-    // ตรวจสอบใบโอนทุก 2 นาทีเฉพาะเมื่อแท็บเปิดอยู่ (ลดการใช้ Supabase Egress)
-    const interval = setInterval(() => {
-      if (document.visibilityState === 'visible') {
-        updatePendingCount();
-      }
-    }, 120000);
     return () => {
-      clearInterval(interval);
       unsubscribeQueue();
     };
   }, []);

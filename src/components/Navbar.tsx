@@ -65,14 +65,11 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const checkPendingTransfers = async () => {
     try {
-      if (navigator.onLine) {
-        await CloudSync.syncTransfersOnly().catch(() => {});
-      }
+      // อ่านใบโอนจากเครื่องใน IndexedDB โดยตรง (0 Egress — จะซิงค์กับ Cloud เมื่อผู้ใช้กดปุ่ม Cloud Sync เท่านั้น)
       const allTransfers = await db.transfers.toArray();
       const completedNos = new Set(
         allTransfers.filter(t => t.status === 'COMPLETED').map(t => t.transferNo)
       );
-      // กวาดล้างสถานะตกค้างหาก transferNo นั้นได้รับการตรวจรับแล้ว
       for (const t of allTransfers) {
         if (t.status === 'PENDING_RECEIPT' && completedNos.has(t.transferNo)) {
           await db.transfers.update(t.id, { status: 'COMPLETED' });
@@ -86,22 +83,9 @@ export const Navbar: React.FC<NavbarProps> = ({
   };
 
   useEffect(() => {
+    // เช็คเฉพาะในเครื่องเมื่อเปิดหน้า/เปลี่ยนแท็บ (ปิด Polling Cloud อัตโนมัติ 100% เพื่อประหยัด Egress)
     checkPendingTransfers();
-    // ตรวจสอบใบโอนสินค้าทุก 60 วินาที หรือเมื่อผู้ใช้สลับแท็บกลับมา (ลดการกินแบนด์วิดท์ Cloud Egress 90%+)
-    const interval = setInterval(checkPendingTransfers, 60000);
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        checkPendingTransfers();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('focus', handleVisibility);
-    return () => {
-      clearInterval(interval);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('focus', handleVisibility);
-    };
-  }, []);
+  }, [activeTab]);
 
   useEffect(() => {
     const handleOutsideClick = (e: MouseEvent) => {

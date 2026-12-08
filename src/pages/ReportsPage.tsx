@@ -147,13 +147,8 @@ export const ReportsPage: React.FC = () => {
   };
 
   useEffect(() => {
+    // โหลดข้อมูลจากเครื่องหน้าร้านทันที (0 Egress — จะดึงจาก Cloud เฉพาะเมื่อกดปุ่ม "ดึงยอดล่าสุด (Cloud)" เท่านั้น)
     loadData();
-    // ดึงเฉพาะยอดขาย กะ และสั่งตัดล่าสุด (ไม่โหลดภาพสินค้าซ้ำทุกครั้งที่เปิดหน้ารายงาน)
-    if (navigator.onLine) {
-      CloudSync.pullTransactionsOnly(false).then(res => {
-        if (res.success) loadData();
-      }).catch(() => {});
-    }
   }, []);
 
   // Filter Orders based on selected Date Range and Sales Channel
