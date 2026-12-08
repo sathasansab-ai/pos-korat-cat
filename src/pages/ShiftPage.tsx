@@ -2,10 +2,115 @@
 import React, { useState, useEffect } from 'react';
 import { Clock, Banknote, ShieldAlert, CheckCircle2, History, AlertTriangle, QrCode, Printer, Calculator, RefreshCw } from 'lucide-react';
 import { db } from '../db';
-import type { Shift, UserAccount } from '../types';
+import type { Shift, UserAccount, Order, ProductExchangeRecord } from '../types';
 import { CloudSync } from '../services/cloudSync';
 import { ThermalPrinterService } from '../services/thermalPrinter';
 import { PartTimeAttendanceModal } from '../components/PartTimeAttendanceModal';
+
+interface ShiftComputedSummary {
+  cashSales: number;
+  promptPaySales: number;
+  onlineSales: number;
+  onlineCount: number;
+  txCount: number;
+  soldItems: { productName: string; sku: string; qty: number; totalRevenue: number }[];
+}
+
+/**
+ * สูตรคำนวณยอดขายและรายการสินค้าของกะจากบิลจริง (Single Source of Truth)
+ * จับคู่ทั้งจาก shiftId และช่วงเวลาเปิด-ปิดกะ [startTime, endTime] (ยกเว้นบิลลงย้อนหลัง BKD-)
+ * เพื่อไม่ให้ยอดเงินบนใบสรุปกะเป็น ฿0 เมื่อ shiftId ไม่ตรงหรือกดปิดกะเร็ว
+ */
+function calculateShiftSummary(
+  shift: Shift,
+  allOrders: Order[],
+  allExchanges: ProductExchangeRecord[]
+): ShiftComputedSummary {
+  const start = new Date(shift.startTime).getTime();
+  const end = shift.endTime ? new Date(shift.endTime).getTime() : Date.now();
+
+  const shiftOrders = allOrders.filter(o => {
+    if (o.status !== 'COMPLETED') return false;
+    if (o.shiftId && o.shiftId === shift.id) return true;
+    const isBackdated = Boolean(
+      o.isBackdated ||
+      (o.localOrderId && o.localOrderId.startsWith('BKD-')) ||
+      (o.shiftId && o.shiftId.startsWith('SHIFT-BACKDATED-'))
+    );
+    if (isBackdated) return false;
+    const t = new Date(o.timestamp).getTime();
+    return t >= start && t <= end;
+  });
+
+  const shiftExchanges = allExchanges.filter(ex => {
+    if (ex.shiftId && ex.shiftId === shift.id) return true;
+    const t = new Date(ex.timestamp).getTime();
+    return t >= start && t <= end;
+  });
+
+  let cash = 0;
+  let promptpay = 0;
+  let onlineSales = 0;
+  let onlineCount = 0;
+  const itemMap = new Map<string, { productName: string; sku: string; qty: number; totalRevenue: number }>();
+
+  shiftOrders.forEach(o => {
+    const isOnline = Boolean(o.salesChannel && o.salesChannel !== 'STORE_FRONT');
+    if (isOnline) {
+      onlineSales += (o.netTotal || 0);
+      onlineCount += 1;
+    } else if (o.payments && o.payments.length > 0) {
+      o.payments.forEach(p => {
+        if (p.method === 'CASH') cash += (p.amount || 0);
+        else promptpay += (p.amount || 0);
+      });
+    } else if ((o.netTotal || 0) > 0) {
+      if ((o.cashReceived || 0) > 0) cash += (o.netTotal || 0);
+      else promptpay += (o.netTotal || 0);
+    }
+
+    (o.items || []).forEach(it => {
+      const key = it.variantId || it.sku || it.productName;
+      const prev = itemMap.get(key) || { productName: it.productName, sku: it.sku || '', qty: 0, totalRevenue: 0 };
+      prev.qty += it.qty;
+      prev.totalRevenue += it.lineTotal !== undefined ? it.lineTotal : (it.unitPrice * it.qty);
+      itemMap.set(key, prev);
+    });
+  });
+
+  shiftExchanges.forEach(ex => {
+    if (ex.priceDifference > 0) {
+      if (ex.paymentMethod === 'CASH') cash += ex.priceDifference;
+      if (ex.paymentMethod === 'PROMPTPAY') promptpay += ex.priceDifference;
+    } else if (ex.priceDifference < 0) {
+      cash += ex.priceDifference;
+    }
+
+    ex.returnedItems?.forEach(ret => {
+      const key = ret.variantId || ret.sku || ret.productName;
+      const prev = itemMap.get(key) || { productName: ret.productName, sku: ret.sku || '', qty: 0, totalRevenue: 0 };
+      prev.qty = Math.max(0, prev.qty - ret.qty);
+      prev.totalRevenue = Math.max(0, prev.totalRevenue - (ret.unitPrice * ret.qty));
+      itemMap.set(key, prev);
+    });
+    ex.newItems?.forEach(newItem => {
+      const key = newItem.variantId || newItem.sku || newItem.productName;
+      const prev = itemMap.get(key) || { productName: newItem.productName, sku: newItem.sku || '', qty: 0, totalRevenue: 0 };
+      prev.qty += newItem.qty;
+      prev.totalRevenue += newItem.unitPrice * newItem.qty;
+      itemMap.set(key, prev);
+    });
+  });
+
+  return {
+    cashSales: Math.max(0, cash),
+    promptPaySales: Math.max(0, promptpay),
+    onlineSales,
+    onlineCount,
+    txCount: shiftOrders.length + shiftExchanges.length,
+    soldItems: Array.from(itemMap.values()).filter(it => it.qty > 0)
+  };
+}
 
 function formatShiftDuration(startTime: string, endTime?: string): string {
   const s = new Date(startTime).getTime();
@@ -47,13 +152,17 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [liveSoldItems, setLiveSoldItems] = useState<{ productName: string; sku: string; qty: number; totalRevenue: number }[]>([]);
   const [printedShiftItems, setPrintedShiftItems] = useState<{ productName: string; sku: string; qty: number; totalRevenue: number }[]>([]);
+  const [printedShiftCashSales, setPrintedShiftCashSales] = useState<number | null>(null);
+  const [printedShiftPromptPaySales, setPrintedShiftPromptPaySales] = useState<number | null>(null);
   const [printedShiftOnlineSales, setPrintedShiftOnlineSales] = useState(0);
   const [printedShiftOnlineCount, setPrintedShiftOnlineCount] = useState(0);
 
-  // Automatically load all items sold in the selected shift for printing & inspection
+  // Automatically load exact sales & items for the selected shift when printing/inspecting
   useEffect(() => {
     if (!printedShift) {
       setPrintedShiftItems([]);
+      setPrintedShiftCashSales(null);
+      setPrintedShiftPromptPaySales(null);
       setPrintedShiftOnlineSales(0);
       setPrintedShiftOnlineCount(0);
       return;
@@ -62,73 +171,70 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
       db.orders.toArray(),
       db.exchanges.toArray()
     ]).then(([allOrders, allExchanges]) => {
-      const start = new Date(printedShift.startTime).getTime();
-      const end = printedShift.endTime ? new Date(printedShift.endTime).getTime() : Date.now();
+      const stats = calculateShiftSummary(printedShift, allOrders, allExchanges);
+      setPrintedShiftItems(stats.soldItems);
+      setPrintedShiftCashSales(stats.cashSales);
+      setPrintedShiftPromptPaySales(stats.promptPaySales);
+      setPrintedShiftOnlineSales(stats.onlineSales);
+      setPrintedShiftOnlineCount(stats.onlineCount);
 
-      const shiftOrders = allOrders.filter(o => {
-        if (o.status !== 'COMPLETED') return false;
-        if (o.shiftId && o.shiftId === printedShift.id) return true;
-        const t = new Date(o.timestamp).getTime();
-        return t >= start && t <= end;
-      });
-
-      let shiftOnlineSales = 0;
-      let shiftOnlineCount = 0;
-      shiftOrders.forEach(o => {
-        const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
-        if (isOnline) {
-          shiftOnlineSales += (o.netTotal || 0);
-          shiftOnlineCount += 1;
-        }
-      });
-      setPrintedShiftOnlineSales(shiftOnlineSales);
-      setPrintedShiftOnlineCount(shiftOnlineCount);
-
-      const shiftExchanges = allExchanges.filter(ex => {
-        if (ex.shiftId && ex.shiftId === printedShift.id) return true;
-        const t = new Date(ex.timestamp).getTime();
-        return t >= start && t <= end;
-      });
-
-      const itemMap = new Map<string, { productName: string; sku: string; qty: number; totalRevenue: number }>();
-      shiftOrders.forEach(o => {
-        o.items.forEach(it => {
-          const key = it.variantId || it.sku || it.productName;
-          const prev = itemMap.get(key) || { productName: it.productName, sku: it.sku || '', qty: 0, totalRevenue: 0 };
-          prev.qty += it.qty;
-          prev.totalRevenue += it.lineTotal !== undefined ? it.lineTotal : (it.unitPrice * it.qty);
-          itemMap.set(key, prev);
-        });
-      });
-
-      // ปรับปรุงผลกระทบจากการเปลี่ยนสินค้า (หักสินค้าที่รับคืน และเพิ่มสินค้าที่เปลี่ยนไป)
-      shiftExchanges.forEach(ex => {
-        ex.returnedItems?.forEach(ret => {
-          const key = ret.variantId || ret.sku || ret.productName;
-          const prev = itemMap.get(key) || { productName: ret.productName, sku: ret.sku || '', qty: 0, totalRevenue: 0 };
-          prev.qty = Math.max(0, prev.qty - ret.qty);
-          prev.totalRevenue = Math.max(0, prev.totalRevenue - (ret.unitPrice * ret.qty));
-          itemMap.set(key, prev);
-        });
-        ex.newItems?.forEach(newItem => {
-          const key = newItem.variantId || newItem.sku || newItem.productName;
-          const prev = itemMap.get(key) || { productName: newItem.productName, sku: newItem.sku || '', qty: 0, totalRevenue: 0 };
-          prev.qty += newItem.qty;
-          prev.totalRevenue += newItem.unitPrice * newItem.qty;
-          itemMap.set(key, prev);
-        });
-      });
-
-      setPrintedShiftItems(Array.from(itemMap.values()).filter(it => it.qty > 0));
+      // ซ่อมยอดกะที่เคยถูกบันทึกเป็น 0 ทั้งที่มีบิลขายจริงในกะ (เช่น กะวันที่ 8/12/2569)
+      const savedTotal = (printedShift.totalCashSales || 0) + (printedShift.totalPromptPaySales || 0);
+      const actualTotal = stats.cashSales + stats.promptPaySales;
+      if (savedTotal === 0 && actualTotal > 0) {
+        const expected = printedShift.startingCash + stats.cashSales;
+        const actualCash = printedShift.closingCashActual ?? expected;
+        const healed: Shift = {
+          ...printedShift,
+          totalCashSales: stats.cashSales,
+          totalPromptPaySales: stats.promptPaySales,
+          totalTransactions: stats.txCount,
+          closingCashExpected: expected,
+          cashDifference: actualCash - expected
+        };
+        db.shifts.put(healed).then(() => {
+          CloudSync.pushShift(healed).catch(() => {});
+          setPrintedShift(healed);
+        }).catch(() => {});
+      }
     });
-  }, [printedShift]);
+  }, [printedShift?.id, printedShift?.endTime]);
 
   const loadPastShifts = async () => {
-    const [list, openList] = await Promise.all([
+    const [list, openList, allOrders, allExchanges] = await Promise.all([
       db.shifts.orderBy('startTime').reverse().limit(10).toArray(),
-      db.shifts.where({ status: 'OPEN' }).toArray()
+      db.shifts.where({ status: 'OPEN' }).toArray(),
+      db.orders.toArray(),
+      db.exchanges.toArray()
     ]);
-    setPastShifts(list);
+
+    // Auto-heal any closed shifts whose saved totals were 0 despite having real completed orders in that shift window
+    const healedList: Shift[] = [];
+    for (const s of list) {
+      const savedTotal = (s.totalCashSales || 0) + (s.totalPromptPaySales || 0);
+      if (s.status === 'CLOSED' && savedTotal === 0) {
+        const stats = calculateShiftSummary(s, allOrders, allExchanges);
+        if (stats.cashSales + stats.promptPaySales > 0) {
+          const expected = s.startingCash + stats.cashSales;
+          const actualCash = s.closingCashActual ?? expected;
+          const healed: Shift = {
+            ...s,
+            totalCashSales: stats.cashSales,
+            totalPromptPaySales: stats.promptPaySales,
+            totalTransactions: stats.txCount,
+            closingCashExpected: expected,
+            cashDifference: actualCash - expected
+          };
+          await db.shifts.put(healed);
+          CloudSync.pushShift(healed).catch(() => {});
+          healedList.push(healed);
+          continue;
+        }
+      }
+      healedList.push(s);
+    }
+
+    setPastShifts(healedList);
     setAllOpenShifts(openList);
   };
 
@@ -148,82 +254,24 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
     await loadPastShifts();
 
     if (shift) {
-      // Query completed orders for this shift to get 100% exact sales
-      const orders = await db.orders.where('shiftId').equals(shift.id).toArray();
-      let cash = 0;
-      let promptpay = 0;
-      let onlineSales = 0;
-      let onlineCount = 0;
-      let count = 0;
-
-      const itemMap = new Map<string, { productName: string; sku: string; qty: number; totalRevenue: number }>();
-      orders.forEach(o => {
-        if (o.status === 'COMPLETED') {
-          count++;
-          const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
-          if (isOnline) {
-            onlineSales += (o.netTotal || 0);
-            onlineCount++;
-          } else {
-            o.payments.forEach(p => {
-              if (p.method === 'CASH') cash += p.amount;
-              if (p.method === 'PROMPTPAY') promptpay += p.amount;
-            });
-          }
-          o.items.forEach(it => {
-            const key = it.variantId || it.sku || it.productName;
-            const prev = itemMap.get(key) || { productName: it.productName, sku: it.sku, qty: 0, totalRevenue: 0 };
-            prev.qty += it.qty;
-            prev.totalRevenue += it.lineTotal;
-            itemMap.set(key, prev);
-          });
-        }
-      });
-
-      // รวมผลลัพธ์จากการเปลี่ยนคืนสินค้า (Product Exchanges)
-      const allEx = await db.exchanges.toArray();
-      const shiftStart = new Date(shift.startTime).getTime();
-      const shiftExchanges = allEx.filter(ex => {
-        if (ex.shiftId && ex.shiftId === shift.id) return true;
-        const t = new Date(ex.timestamp).getTime();
-        return t >= shiftStart;
-      });
-
-      shiftExchanges.forEach(ex => {
-        if (ex.priceDifference > 0) {
-          if (ex.paymentMethod === 'CASH') cash += ex.priceDifference;
-          if (ex.paymentMethod === 'PROMPTPAY') promptpay += ex.priceDifference;
-        } else if (ex.priceDifference < 0) {
-          cash += ex.priceDifference; // negative: คืนเงินสดให้ลูกค้า ยอดเงินสดในลิ้นชักลดลง
-        }
-
-        ex.returnedItems?.forEach(ret => {
-          const key = ret.variantId || ret.sku || ret.productName;
-          const prev = itemMap.get(key) || { productName: ret.productName, sku: ret.sku, qty: 0, totalRevenue: 0 };
-          prev.qty = Math.max(0, prev.qty - ret.qty);
-          prev.totalRevenue = Math.max(0, prev.totalRevenue - (ret.unitPrice * ret.qty));
-          itemMap.set(key, prev);
-        });
-
-        ex.newItems?.forEach(newItem => {
-          const key = newItem.variantId || newItem.sku || newItem.productName;
-          const prev = itemMap.get(key) || { productName: newItem.productName, sku: newItem.sku, qty: 0, totalRevenue: 0 };
-          prev.qty += newItem.qty;
-          prev.totalRevenue += newItem.unitPrice * newItem.qty;
-          itemMap.set(key, prev);
-        });
-      });
-
-      setLiveCashSales(Math.max(0, cash));
-      setLivePromptPaySales(Math.max(0, promptpay));
-      setLiveOnlineSales(onlineSales);
-      setLiveOnlineCount(onlineCount);
-      setLiveTxCount(count + shiftExchanges.length);
-      setLiveSoldItems(Array.from(itemMap.values()).filter(it => it.qty > 0));
+      const [allOrders, allExchanges] = await Promise.all([
+        db.orders.toArray(),
+        db.exchanges.toArray()
+      ]);
+      const stats = calculateShiftSummary(shift, allOrders, allExchanges);
+      setLiveCashSales(stats.cashSales);
+      setLivePromptPaySales(stats.promptPaySales);
+      setLiveOnlineSales(stats.onlineSales);
+      setLiveOnlineCount(stats.onlineCount);
+      setLiveTxCount(stats.txCount);
+      setLiveSoldItems(stats.soldItems);
     } else {
       setLiveSoldItems([]);
+      setLiveCashSales(0);
+      setLivePromptPaySales(0);
       setLiveOnlineSales(0);
       setLiveOnlineCount(0);
+      setLiveTxCount(0);
     }
   };
 
@@ -258,20 +306,27 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   const countedCash = parseFloat(closingCash) || 0;
   const liveDifference = countedCash - expectedCashInDrawer;
 
-  // Close Shift
+  // Close Shift (คำนวณยอดขายสดจากฐานข้อมูลใหม่ทุกครั้งก่อนบันทึก เพื่อป้องกันยอดเป็น 0 จาก race condition หรือ shiftId คลาดเคลื่อน)
   const handleCloseShift = async () => {
     if (!currentShift) return;
 
+    const endIso = new Date().toISOString();
+    const [allOrders, allExchanges] = await Promise.all([
+      db.orders.toArray(),
+      db.exchanges.toArray()
+    ]);
+    const finalStats = calculateShiftSummary({ ...currentShift, endTime: endIso }, allOrders, allExchanges);
+
     const actual = parseFloat(closingCash) || 0;
-    const expected = currentShift.startingCash + liveCashSales;
+    const expected = currentShift.startingCash + finalStats.cashSales;
     const diff = actual - expected;
 
     const updated: Shift = {
       ...currentShift,
-      totalCashSales: liveCashSales,
-      totalPromptPaySales: livePromptPaySales,
-      totalTransactions: liveTxCount,
-      endTime: new Date().toISOString(),
+      totalCashSales: finalStats.cashSales,
+      totalPromptPaySales: finalStats.promptPaySales,
+      totalTransactions: finalStats.txCount,
+      endTime: endIso,
       closingCashExpected: expected,
       closingCashActual: actual,
       cashDifference: diff,
@@ -883,21 +938,21 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
             </div>
             <div className="flex justify-between">
               <span>ยอดขายเงินสด:</span>
-              <span>฿{(printedShift.totalCashSales || 0).toLocaleString()}</span>
+              <span>฿{(printedShiftCashSales ?? printedShift.totalCashSales ?? 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between text-sky-700">
               <span>ยอดขาย PromptPay (เข้าบัญชี):</span>
-              <span>฿{(printedShift.totalPromptPaySales || 0).toLocaleString()}</span>
+              <span>฿{(printedShiftPromptPaySales ?? printedShift.totalPromptPaySales ?? 0).toLocaleString()}</span>
             </div>
             <div className="flex justify-between font-bold">
               <span>ยอดขายหน้าร้านรวมกะนี้:</span>
-              <span>฿{((printedShift.totalCashSales || 0) + (printedShift.totalPromptPaySales || 0)).toLocaleString()}</span>
+              <span>฿{((printedShiftCashSales ?? printedShift.totalCashSales ?? 0) + (printedShiftPromptPaySales ?? printedShift.totalPromptPaySales ?? 0)).toLocaleString()}</span>
             </div>
-            {((printedShiftOnlineSales || liveOnlineSales) > 0) && (
+            {((printedShiftOnlineSales || (printedShift.id === currentShift?.id ? liveOnlineSales : 0)) > 0) && (
               <div className="pt-1 mt-1 border-t border-dotted border-slate-300">
                 <div className="flex justify-between text-indigo-700">
                   <span>ยอดจัดส่งออนไลน์ (ตัดสต็อก):</span>
-                  <span>฿{(printedShiftOnlineSales || liveOnlineSales).toLocaleString()} ({(printedShiftOnlineCount || liveOnlineCount)} ออเดอร์)</span>
+                  <span>฿{(printedShiftOnlineSales || (printedShift.id === currentShift?.id ? liveOnlineSales : 0)).toLocaleString()} ({(printedShiftOnlineCount || (printedShift.id === currentShift?.id ? liveOnlineCount : 0))} ออเดอร์)</span>
                 </div>
                 <div className="text-[9px] text-slate-500 italic">
                   *ยอดออนไลน์ตัดสต็อกหน้าร้านแล้ว เงินเข้าบัญชีแพลตฟอร์ม ไม่รวมในเงินส่งมอบกะ
@@ -906,14 +961,14 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
             )}
 
             {/* Itemized list of products sold in this shift */}
-            {(printedShiftItems.length > 0 ? printedShiftItems : liveSoldItems).length > 0 && (
+            {(printedShiftItems.length > 0 ? printedShiftItems : (printedShift.id === currentShift?.id ? liveSoldItems : [])).length > 0 && (
               <>
                 <div className="receipt-line my-2 border-t border-dashed border-slate-400" />
                 <div className="font-bold text-[10.5px]">
-                  --- รายการสินค้าที่ขายไปในกะนี้ (รวม {(printedShiftItems.length > 0 ? printedShiftItems : liveSoldItems).reduce((s, i) => s + i.qty, 0)} ชิ้น) ---
+                  --- รายการสินค้าที่ขายไปในกะนี้ (รวม {(printedShiftItems.length > 0 ? printedShiftItems : (printedShift.id === currentShift?.id ? liveSoldItems : [])).reduce((s, i) => s + i.qty, 0)} ชิ้น) ---
                 </div>
                 <div className="space-y-1 my-1">
-                  {(printedShiftItems.length > 0 ? printedShiftItems : liveSoldItems).map((it, idx) => (
+                  {(printedShiftItems.length > 0 ? printedShiftItems : (printedShift.id === currentShift?.id ? liveSoldItems : [])).map((it, idx) => (
                     <div key={idx} className="flex justify-between text-[10px]">
                       <span className="truncate pr-2">{idx + 1}. {it.productName}</span>
                       <span className="shrink-0 font-bold font-mono">x{it.qty} = ฿{it.totalRevenue.toLocaleString()}</span>
