@@ -670,9 +670,50 @@ class CloudSyncService {
         }
       }
 
-      if (this.isQuotaBlocked) {
-        return { success: false, summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) แสดงข้อมูลที่บันทึกอยู่ในเครื่องหน้าร้าน' };
+      // 3.5 Pull Exchanges (latest 100 — lightweight <5KB, fallback to store_settings JSONB field without images)
+      if (!this.isQuotaBlocked) {
+        let pulledExchanges = false;
+        try {
+          const exRes = await fetch(`${SUPABASE_CONFIG.url}/rest/v1/exchanges?select=*&order=timestamp.desc&limit=100`, {
+            headers: this.getHeaders()
+          });
+          if (exRes.ok) {
+            const cloudExchanges: ProductExchangeRecord[] = await exRes.json();
+            for (const ex of cloudExchanges) {
+              if (ex && ex.id) {
+                await db.exchanges.put(ex);
+              }
+            }
+            pulledExchanges = true;
+          }
+        } catch {
+          // fallback below
+        }
+
+        if (!pulledExchanges) {
+          try {
+            const exSettingsRes = await fetch(
+              `${SUPABASE_CONFIG.url}/rest/v1/store_settings?id=eq.current_store_settings&select=exchange_records:data->exchangeRecords`,
+              { headers: this.getHeaders() }
+            );
+            if (exSettingsRes.ok) {
+              const rows: any[] = await exSettingsRes.json();
+              const list = rows?.[0]?.exchange_records;
+              if (Array.isArray(list)) {
+                for (const ex of list) {
+                  if (ex && ex.id) {
+                    await db.exchanges.put(ex);
+                  }
+                }
+              }
+            }
+          } catch {
+            // silent ignore
+          }
+        }
       }
+
+      if (this.isQuotaBlocked) {
 
       this.lastTransactionsPullTime = Date.now();
       return { success: true, summary: 'ดึงยอดขาย กะ และงานสั่งตัดล่าสุดสำเร็จ (โหมดประหยัด Egress)' };
@@ -1093,7 +1134,7 @@ class CloudSyncService {
   }
 
   /**
-   * ส่งข้อมูลการเปลี่ยน/คืนสินค้าขึ้น Cloud
+   * ส่งข้อมูลการเปลี่ยน/คืนสินค้าขึ้น Cloud (รองรับทั้งตาราง exchanges และสำรองใน store_settings เพื่อซิงค์ข้ามเครื่อง 100%)
    */
   public async pushExchange(record: ProductExchangeRecord): Promise<void> {
     try {
@@ -1101,7 +1142,20 @@ class CloudSyncService {
         method: 'POST',
         headers: this.getHeaders(),
         body: JSON.stringify([record])
-      });
+      }).catch(() => {});
+
+      const settings = await db.settings.get('current_store_settings');
+      if (settings) {
+        const existing = settings.exchangeRecords || [];
+        const updatedList = [record, ...existing.filter(e => e.id !== record.id)].slice(0, 200);
+        const updatedSettings: StoreSettings = {
+          ...settings,
+          exchangeRecords: updatedList,
+          updatedAt: new Date().toISOString()
+        };
+        await db.settings.put(updatedSettings);
+        await this.pushStoreSettings(updatedSettings);
+      }
     } catch (e) {
       console.warn('Failed to push exchange to cloud, cached locally', e);
     }
@@ -1702,6 +1756,15 @@ class CloudSyncService {
           for (const pta of cloudSettings.partTimeAttendanceList) {
             if (!deletedPtAttIds.has(pta.id)) {
               await db.partTimeAttendance.put(pta);
+            }
+          }
+        }
+
+        // ซิงค์ประวัติการเปลี่ยน/คืนสินค้าลงฐานข้อมูล Dexie ในเครื่องนี้
+        if (cloudSettings.exchangeRecords && cloudSettings.exchangeRecords.length > 0) {
+          for (const ex of cloudSettings.exchangeRecords) {
+            if (ex && ex.id) {
+              await db.exchanges.put(ex);
             }
           }
         }

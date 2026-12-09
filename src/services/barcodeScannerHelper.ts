@@ -1,6 +1,6 @@
 // src/services/barcodeScannerHelper.ts
 import { db } from '../db';
-import type { ProductVariant, Customer, CustomMadeOrder } from '../types';
+import type { ProductVariant, Customer, CustomMadeOrder, Order } from '../types';
 import { BarcodeGenerator } from './barcodeGenerator';
 
 /**
@@ -67,10 +67,11 @@ export class BarcodeScannerHelper {
    * Automatically attempts both exact string and Thai-to-English converted string.
    */
   public static async findMatch(rawInput: string): Promise<{
-    type: 'PRODUCT' | 'MEMBER' | 'CUSTOM_ORDER' | 'NONE';
+    type: 'PRODUCT' | 'MEMBER' | 'CUSTOM_ORDER' | 'ORDER_RECEIPT' | 'NONE';
     variant?: ProductVariant;
     customer?: Customer;
     customOrder?: CustomMadeOrder;
+    order?: Order;
     resolvedCode: string;
   }> {
     const cleaned = this.clean(rawInput);
@@ -107,6 +108,19 @@ export class BarcodeScannerHelper {
         .first();
       if (customOrder) {
         return { type: 'CUSTOM_ORDER', customOrder, resolvedCode: code };
+      }
+    }
+
+    // 2.5 Try finding Completed Receipt / Order (by localOrderId like KCAT-567266, BKD-..., FULL-CUST-...)
+    for (const code of candidates) {
+      const lower = code.toLowerCase();
+      if (lower.startsWith('kcat-') || lower.startsWith('bkd-') || lower.startsWith('full-cust-') || lower.startsWith('dep-cust-')) {
+        const order = await db.orders
+          .filter(o => o.status === 'COMPLETED' && (o.localOrderId || '').toLowerCase() === lower)
+          .first();
+        if (order) {
+          return { type: 'ORDER_RECEIPT', order, resolvedCode: code };
+        }
       }
     }
 

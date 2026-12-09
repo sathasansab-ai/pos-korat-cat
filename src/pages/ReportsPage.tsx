@@ -33,7 +33,7 @@ import {
   Edit3
 } from 'lucide-react';
 import { db } from '../db';
-import type { Order, Shift, StoreSettings, ConsignmentVendor, SalesChannel, GenderType, AgeRangeType, NationalityType, CustomMadeOrder } from '../types';
+import type { Order, Shift, StoreSettings, ConsignmentVendor, SalesChannel, GenderType, AgeRangeType, NationalityType, CustomMadeOrder, ProductExchangeRecord } from '../types';
 import { SALES_CHANNEL_CONFIG, GENDER_CONFIG, AGE_RANGE_CONFIG } from '../types';
 import { GoogleSheetsBridge } from '../services/googleSheets';
 import { TaxInvoiceModal } from '../components/TaxInvoiceModal';
@@ -58,6 +58,7 @@ function getLocalYm(isoOrDate: string | Date): string {
 
 export const ReportsPage: React.FC = () => {
   const [orders, setOrders] = useState<Order[]>([]);
+  const [exchanges, setExchanges] = useState<ProductExchangeRecord[]>([]);
   const [shifts, setShifts] = useState<Shift[]>([]);
   const [settings, setSettings] = useState<StoreSettings | null>(null);
   const [consignors, setConsignors] = useState<ConsignmentVendor[]>([]);
@@ -117,17 +118,20 @@ export const ReportsPage: React.FC = () => {
       db.shifts.toArray(),
       db.settings.get('current_store_settings'),
       db.consignors.toArray(),
-      db.customOrders.toArray()
-    ]).then(([o, s, sett, v, co]) => {
+      db.customOrders.toArray(),
+      db.exchanges.toArray()
+    ]).then(([o, s, sett, v, co, ex]) => {
       // Strictly sort chronologically by timestamp / startTime / createdAt so every report & ledger aligns by Day/Month/Year
       const sortedOrders = [...o].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
       const sortedShifts = [...s].sort((a, b) => new Date(a.startTime).getTime() - new Date(b.startTime).getTime());
       const sortedCustomOrders = [...(co || [])].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      const sortedExchanges = [...(ex || [])].sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
       setOrders(sortedOrders);
       setShifts(sortedShifts);
       if (sett) setSettings(sett);
       setConsignors(v || []);
       setCustomOrders(sortedCustomOrders);
+      setExchanges(sortedExchanges);
     });
   };
 
@@ -190,8 +194,69 @@ export const ReportsPage: React.FC = () => {
     return true; // 'ALL'
   });
 
-  // Financial Calculations
-  const totalRevenue = filteredOrders.reduce((sum, o) => sum + o.netTotal, 0);
+  // Exchange / Return helpers (บิลเดิมไม่ถูกลบ ส่วนต่างจะปรับลงบัญชีวันที่ทำรายการเปลี่ยน/คืนแทน)
+  const getExchangeCogsDelta = (ex: ProductExchangeRecord) => {
+    const retCost = (ex.returnedItems || []).reduce((s, r) => s + (r.costPrice || 0) * (r.qty || 0), 0);
+    const newCost = (ex.newItems || []).reduce((s, n) => s + (n.costPrice || 0) * (n.qty || 0), 0);
+    return newCost - retCost;
+  };
+
+  const getExchangeCashDelta = (ex: ProductExchangeRecord) => {
+    const diff = ex.priceDifference || 0;
+    if (diff === 0) return 0;
+    if (diff > 0) return ex.paymentMethod === 'CASH' ? diff : 0;
+    return ex.paymentMethod === 'PROMPTPAY' ? 0 : diff;
+  };
+
+  const getExchangePromptPayDelta = (ex: ProductExchangeRecord) => {
+    const diff = ex.priceDifference || 0;
+    if (diff === 0) return 0;
+    if (diff > 0) return ex.paymentMethod === 'CASH' ? 0 : diff;
+    return ex.paymentMethod === 'PROMPTPAY' ? diff : 0;
+  };
+
+  const exchangeMapByOrderId = new Map<string, ProductExchangeRecord[]>();
+  exchanges.forEach(ex => {
+    if (ex.originalOrderId) {
+      exchangeMapByOrderId.set(ex.originalOrderId, [...(exchangeMapByOrderId.get(ex.originalOrderId) || []), ex]);
+    }
+    if (ex.originalOrderLocalId && ex.originalOrderLocalId !== ex.originalOrderId) {
+      exchangeMapByOrderId.set(ex.originalOrderLocalId, [...(exchangeMapByOrderId.get(ex.originalOrderLocalId) || []), ex]);
+    }
+  });
+
+  const filteredExchanges = exchanges.filter(ex => {
+    if (selectedChannelFilter !== 'ALL' && selectedChannelFilter !== 'STORE_FRONT') return false;
+    const exDate = new Date(ex.timestamp);
+    const now = new Date();
+    if (dateFilterMode === 'TODAY') return exDate.toDateString() === now.toDateString();
+    if (dateFilterMode === '7DAYS') {
+      const sevenDaysAgo = new Date();
+      sevenDaysAgo.setDate(now.getDate() - 7);
+      return exDate >= sevenDaysAgo && exDate <= now;
+    }
+    if (dateFilterMode === 'THIS_MONTH') {
+      return exDate.getFullYear() === now.getFullYear() && exDate.getMonth() === now.getMonth();
+    }
+    if (dateFilterMode === 'LAST_MONTH') {
+      const lastMonth = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      return exDate.getFullYear() === lastMonth.getFullYear() && exDate.getMonth() === lastMonth.getMonth();
+    }
+    if (dateFilterMode === 'CUSTOM') {
+      if (startDate && exDate < new Date(startDate)) return false;
+      if (endDate) {
+        const end = new Date(endDate);
+        end.setHours(23, 59, 59, 999);
+        if (exDate > end) return false;
+      }
+      return true;
+    }
+    return true;
+  });
+
+  // Financial Calculations (รวมยอดปรับเปลี่ยน/คืนสินค้าของช่วงเวลานี้)
+  const filteredExchangeNetDiff = filteredExchanges.reduce((sum, ex) => sum + (ex.priceDifference || 0), 0);
+  const totalRevenue = filteredOrders.reduce((sum, o) => sum + o.netTotal, 0) + filteredExchangeNetDiff;
   
   let totalCogs = 0;
   filteredOrders.forEach(o => {
@@ -199,29 +264,39 @@ export const ReportsPage: React.FC = () => {
       totalCogs += (i.costPrice || 0) * i.qty;
     });
   });
+  filteredExchanges.forEach(ex => {
+    totalCogs += getExchangeCogsDelta(ex);
+  });
 
   const grossProfit = totalRevenue - totalCogs;
   const grossMarginPercent = totalRevenue > 0 ? (grossProfit / totalRevenue) * 100 : 0;
   const totalBills = filteredOrders.length;
   const avgBasket = totalBills > 0 ? totalRevenue / totalBills : 0;
 
-  // Real-Time Today's Live Sales (สรุปยอดขายเฉพาะวันนี้แบบสดๆ ไม่ขึ้นกับตัวกรอง)
+  // Real-Time Today's Live Sales (สรุปยอดขายเฉพาะวันนี้แบบสดๆ ไม่ขึ้นกับตัวกรอง + รวมส่วนต่างเปลี่ยน/คืนวันนี้)
   const todayStr = new Date().toDateString();
   const todayOrders = orders.filter(o => o.status === 'COMPLETED' && new Date(o.timestamp).toDateString() === todayStr);
-  const todayRevenue = todayOrders.reduce((sum, o) => sum + o.netTotal, 0);
+  const todayExchanges = exchanges.filter(ex => new Date(ex.timestamp).toDateString() === todayStr);
+  const todayRevenue =
+    todayOrders.reduce((sum, o) => sum + o.netTotal, 0) +
+    todayExchanges.reduce((sum, ex) => sum + (ex.priceDifference || 0), 0);
   const todayBills = todayOrders.length;
-  const todayCash = todayOrders.reduce((sum, o) => {
-    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
-    if (isOnline) return sum;
-    const c = o.payments?.find(p => p.method === 'CASH')?.amount || 0;
-    return sum + c;
-  }, 0);
-  const todayPromptPay = todayOrders.reduce((sum, o) => {
-    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
-    if (isOnline) return sum;
-    const p = o.payments?.find(p => p.method === 'PROMPTPAY')?.amount || 0;
-    return sum + p;
-  }, 0);
+  const todayCash =
+    todayOrders.reduce((sum, o) => {
+      const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+      if (isOnline) return sum;
+      const c = o.payments?.find(p => p.method === 'CASH')?.amount || 0;
+      return sum + c;
+    }, 0) +
+    todayExchanges.reduce((sum, ex) => sum + getExchangeCashDelta(ex), 0);
+  const todayPromptPay =
+    todayOrders.reduce((sum, o) => {
+      const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+      if (isOnline) return sum;
+      const p = o.payments?.find(p => p.method === 'PROMPTPAY')?.amount || 0;
+      return sum + p;
+    }, 0) +
+    todayExchanges.reduce((sum, ex) => sum + getExchangePromptPayDelta(ex), 0);
   const todayOnline = todayOrders.reduce((sum, o) => {
     const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
     return isOnline ? sum + o.netTotal : sum;
@@ -249,13 +324,26 @@ export const ReportsPage: React.FC = () => {
     }
     dailyMap.set(ymdKey, existing);
   });
+  filteredExchanges.forEach(ex => {
+    const ymdKey = getLocalYmd(ex.timestamp);
+    const displayDate = new Date(ex.timestamp).toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: 'numeric' });
+    const existing = dailyMap.get(ymdKey) || { displayDate, revenue: 0, cogs: 0, orders: 0, cash: 0, promptpay: 0, online: 0 };
+    existing.revenue += (ex.priceDifference || 0);
+    existing.cogs += getExchangeCogsDelta(ex);
+    existing.cash += getExchangeCashDelta(ex);
+    existing.promptpay += getExchangePromptPayDelta(ex);
+    dailyMap.set(ymdKey, existing);
+  });
   const sortedDailyList = Array.from(dailyMap.entries()).sort(([a], [b]) => a.localeCompare(b));
 
   // Monthly Sales Report Analytics (uses local Thailand YYYY-MM so morning bills never drift into wrong month)
   const monthlyOrders = orders
     .filter(o => o.status === 'COMPLETED' && getLocalYm(o.timestamp) === selectedMonth)
     .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-  const monthlyRevenue = monthlyOrders.reduce((sum, o) => sum + o.netTotal, 0);
+  const monthlyExchanges = exchanges.filter(ex => getLocalYm(ex.timestamp) === selectedMonth);
+  const monthlyRevenue =
+    monthlyOrders.reduce((sum, o) => sum + o.netTotal, 0) +
+    monthlyExchanges.reduce((sum, ex) => sum + (ex.priceDifference || 0), 0);
   let monthlyCogs = 0;
   monthlyOrders.forEach(o => {
     o.items.forEach(it => {
@@ -264,20 +352,27 @@ export const ReportsPage: React.FC = () => {
       monthlyCogs += (it.costPrice || 0) * actualQty;
     });
   });
+  monthlyExchanges.forEach(ex => {
+    monthlyCogs += getExchangeCogsDelta(ex);
+  });
   const monthlyGrossProfit = monthlyRevenue - monthlyCogs;
   const monthlyMarginPercent = monthlyRevenue > 0 ? (monthlyGrossProfit / monthlyRevenue) * 100 : 0;
   const monthlyBills = monthlyOrders.length;
   const monthlyAvgBasket = monthlyBills > 0 ? monthlyRevenue / monthlyBills : 0;
-  const monthlyCash = monthlyOrders.reduce((sum, o) => {
-    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
-    if (isOnline) return sum;
-    return sum + (o.payments.find(p => p.method === 'CASH')?.amount || 0);
-  }, 0);
-  const monthlyPromptPay = monthlyOrders.reduce((sum, o) => {
-    const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
-    if (isOnline) return sum;
-    return sum + (o.payments.find(p => p.method === 'PROMPTPAY')?.amount || 0);
-  }, 0);
+  const monthlyCash =
+    monthlyOrders.reduce((sum, o) => {
+      const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+      if (isOnline) return sum;
+      return sum + (o.payments.find(p => p.method === 'CASH')?.amount || 0);
+    }, 0) +
+    monthlyExchanges.reduce((sum, ex) => sum + getExchangeCashDelta(ex), 0);
+  const monthlyPromptPay =
+    monthlyOrders.reduce((sum, o) => {
+      const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
+      if (isOnline) return sum;
+      return sum + (o.payments.find(p => p.method === 'PROMPTPAY')?.amount || 0);
+    }, 0) +
+    monthlyExchanges.reduce((sum, ex) => sum + getExchangePromptPayDelta(ex), 0);
   const monthlyOnline = monthlyOrders.reduce((sum, o) => {
     const isOnline = o.salesChannel && o.salesChannel !== 'STORE_FRONT';
     return isOnline ? sum + o.netTotal : sum;
@@ -311,6 +406,16 @@ export const ReportsPage: React.FC = () => {
         if (p.method === 'PROMPTPAY') existing.promptpay += p.amount;
       });
     }
+    monthlyDailyMap.set(dateStr, existing);
+  });
+  monthlyExchanges.forEach(ex => {
+    const dateStr = getLocalYmd(ex.timestamp);
+    const existing = monthlyDailyMap.get(dateStr) || { date: dateStr, revenue: 0, cogs: 0, profit: 0, bills: 0, cash: 0, promptpay: 0, online: 0 };
+    existing.revenue += (ex.priceDifference || 0);
+    existing.cogs += getExchangeCogsDelta(ex);
+    existing.profit = existing.revenue - existing.cogs;
+    existing.cash += getExchangeCashDelta(ex);
+    existing.promptpay += getExchangePromptPayDelta(ex);
     monthlyDailyMap.set(dateStr, existing);
   });
   const monthlyDailyList = Array.from(monthlyDailyMap.values()).sort((a, b) => a.date.localeCompare(b.date));
@@ -2835,6 +2940,11 @@ export const ReportsPage: React.FC = () => {
                                   {order.isStockDeducted ? '📦 ตัดสต็อกแล้ว' : '⚠️ ยังไม่ตัดสต็อก'}
                                 </span>
                               )}
+                              {((exchangeMapByOrderId.get(order.id) || exchangeMapByOrderId.get(order.localOrderId))?.length || 0) > 0 && (
+                                <span className="inline-flex items-center px-1.5 py-0.2 rounded bg-indigo-100 text-indigo-800 border border-indigo-200 font-sans font-bold text-[9.5px]">
+                                  🔄 มีเปลี่ยน/คืน ({(exchangeMapByOrderId.get(order.id) || exchangeMapByOrderId.get(order.localOrderId) || []).map(x => x.exchangeNo).join(', ')})
+                                </span>
+                              )}
                               {order.onlineOrderRef && (
                                 <div className="text-[9px] text-slate-500 font-mono mt-0.5 truncate max-w-[110px]" title={order.onlineOrderRef}>
                                   #{order.onlineOrderRef}
@@ -2929,7 +3039,7 @@ export const ReportsPage: React.FC = () => {
               <tfoot className="bg-slate-100 font-bold border-t-2 border-slate-300 text-slate-900">
                 <tr>
                   <td colSpan={6} className="p-3.5 text-right uppercase text-xs tracking-wider">
-                    ยอดรวมสุทธิทั้งสิ้น ({filteredOrders.length} บิล):
+                    ยอดรวมสุทธิทั้งสิ้น ({filteredOrders.length} บิล{filteredExchanges.length > 0 ? ` + เปลี่ยน/คืน ${filteredExchanges.length} รายการ` : ''}):
                   </td>
                   <td className="p-3.5 text-right font-mono text-sm text-emerald-700">
                     ฿{totalRevenue.toLocaleString()}
@@ -2944,6 +3054,101 @@ export const ReportsPage: React.FC = () => {
                 </tr>
               </tfoot>
             </table>
+
+            {filteredExchanges.length > 0 && (
+              <div className="mt-5 p-4 bg-indigo-50/50 border-t-2 border-indigo-200 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-xs text-indigo-950 flex items-center gap-1.5">
+                    <RefreshCw className="w-4 h-4 text-indigo-600" />
+                    <span>รายการเปลี่ยน / คืนสินค้าในช่วงเวลานี้ ({filteredExchanges.length} รายการ — ปรับยอดบัญชีและสต็อกแล้ว)</span>
+                  </div>
+                  <div className="font-mono text-xs font-extrabold text-indigo-900">
+                    ส่วนต่างสุทธิรวม:{' '}
+                    {filteredExchangeNetDiff > 0
+                      ? `+฿${filteredExchangeNetDiff.toLocaleString()}`
+                      : filteredExchangeNetDiff < 0
+                      ? `-฿${Math.abs(filteredExchangeNetDiff).toLocaleString()}`
+                      : '฿0'}
+                  </div>
+                </div>
+                <table className="w-full text-left text-xs bg-white rounded-xl overflow-hidden border border-indigo-200">
+                  <thead className="bg-indigo-100/70 text-indigo-900 font-bold uppercase text-[10.5px]">
+                    <tr>
+                      <th className="p-2.5">วันที่ / เวลา</th>
+                      <th className="p-2.5">เลขเอกสาร / อ้างอิงบิลเดิม</th>
+                      <th className="p-2.5">พนักงาน</th>
+                      <th className="p-2.5">คืนเข้าสต็อก (+สต็อก)</th>
+                      <th className="p-2.5">รับใหม่ (-สต็อก)</th>
+                      <th className="p-2.5 text-center">ช่องทางส่วนต่าง</th>
+                      <th className="p-2.5 text-right">ปรับยอดสุทธิ</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-indigo-100">
+                    {filteredExchanges.slice().reverse().map(ex => (
+                      <tr key={ex.id} className="hover:bg-indigo-50/40">
+                        <td className="p-2.5 font-mono text-slate-500 whitespace-nowrap">
+                          {new Date(ex.timestamp).toLocaleString('th-TH', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })}
+                        </td>
+                        <td className="p-2.5 font-mono">
+                          <div className="font-bold text-indigo-900">{ex.exchangeNo}</div>
+                          <div className="text-[10px] text-slate-500">อ้างอิง: {ex.originalOrderLocalId || '-'}</div>
+                        </td>
+                        <td className="p-2.5 text-slate-700 whitespace-nowrap">{ex.cashierName}</td>
+                        <td className="p-2.5 text-[11px] text-rose-800">
+                          {(ex.returnedItems || []).map((ri, i) => (
+                            <div key={i}>• {ri.productName} x{ri.qty} (฿{(ri.unitPrice * ri.qty).toLocaleString()})</div>
+                          ))}
+                        </td>
+                        <td className="p-2.5 text-[11px] text-emerald-800">
+                          {ex.newItems && ex.newItems.length > 0 ? (
+                            ex.newItems.map((ni, i) => (
+                              <div key={i}>• {ni.productName} x{ni.qty} (฿{(ni.unitPrice * ni.qty).toLocaleString()})</div>
+                            ))
+                          ) : (
+                            <span className="text-slate-400 italic">คืนสินค้าอย่างเดียว</span>
+                          )}
+                        </td>
+                        <td className="p-2.5 text-center whitespace-nowrap">
+                          {ex.priceDifference === 0 ? (
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-bold">
+                              เท่ากัน
+                            </span>
+                          ) : (
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                              ex.paymentMethod === 'CASH'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-sky-100 text-sky-800'
+                            }`}>
+                              {ex.priceDifference > 0 ? 'รับ' : 'คืน'}{' '}
+                              {ex.paymentMethod === 'CASH' ? '💵 เงินสด' : '📱 โอน'}
+                            </span>
+                          )}
+                        </td>
+                        <td className={`p-2.5 text-right font-mono font-extrabold whitespace-nowrap ${
+                          ex.priceDifference > 0
+                            ? 'text-emerald-700'
+                            : ex.priceDifference < 0
+                            ? 'text-rose-700'
+                            : 'text-slate-600'
+                        }`}>
+                          {ex.priceDifference > 0
+                            ? `+฿${ex.priceDifference.toLocaleString()}`
+                            : ex.priceDifference < 0
+                            ? `-฿${Math.abs(ex.priceDifference).toLocaleString()}`
+                            : '฿0'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 

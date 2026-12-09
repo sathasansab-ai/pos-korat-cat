@@ -140,6 +140,9 @@ export interface StoreSettings {
   // Part-Time Staff & Attendance Cloud Sync (ซิงค์ข้ามเครื่องระหว่างมือถือพนักงานที่สแกน QR กับเครื่อง POS)
   partTimeStaffList?: PartTimeStaff[];
   partTimeAttendanceList?: PartTimeAttendance[];
+
+  // Product Exchange & Return Records Cloud Sync (ซิงค์ประวัติการเปลี่ยน/คืนสินค้าข้ามเครื่องอัตโนมัติ)
+  exchangeRecords?: ProductExchangeRecord[];
 }
 
 export interface FreeGiftTier {
@@ -245,6 +248,7 @@ export interface ProductExchangeRecord {
     barcode: string;
     qty: number;
     unitPrice: number;
+    costPrice?: number;
   }[];
   newItems: {
     variantId: string;
@@ -253,6 +257,8 @@ export interface ProductExchangeRecord {
     barcode: string;
     qty: number;
     unitPrice: number;
+    costPrice?: number;
+    isCustomItem?: boolean;
   }[];
   priceDifference: number; // >0: ลูกค้าจ่ายเพิ่ม, <0: ร้านคืนเงิน, 0: เปลี่ยนไซส์ราคาเท่ากัน
   paymentMethod?: 'CASH' | 'PROMPTPAY';

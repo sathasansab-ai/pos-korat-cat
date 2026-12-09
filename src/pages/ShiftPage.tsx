@@ -13,6 +13,8 @@ interface ShiftComputedSummary {
   onlineSales: number;
   onlineCount: number;
   txCount: number;
+  exchangeCount: number;
+  exchangeNetDiff: number;
   soldItems: { productName: string; sku: string; qty: number; totalRevenue: number }[];
 }
 
@@ -78,12 +80,15 @@ function calculateShiftSummary(
     });
   });
 
+  let exchangeNetDiff = 0;
   shiftExchanges.forEach(ex => {
+    exchangeNetDiff += (ex.priceDifference || 0);
     if (ex.priceDifference > 0) {
       if (ex.paymentMethod === 'CASH') cash += ex.priceDifference;
-      if (ex.paymentMethod === 'PROMPTPAY') promptpay += ex.priceDifference;
+      else promptpay += ex.priceDifference;
     } else if (ex.priceDifference < 0) {
-      cash += ex.priceDifference;
+      if (ex.paymentMethod === 'PROMPTPAY') promptpay += ex.priceDifference;
+      else cash += ex.priceDifference;
     }
 
     ex.returnedItems?.forEach(ret => {
@@ -103,11 +108,13 @@ function calculateShiftSummary(
   });
 
   return {
-    cashSales: Math.max(0, cash),
-    promptPaySales: Math.max(0, promptpay),
+    cashSales: cash,
+    promptPaySales: promptpay,
     onlineSales,
     onlineCount,
     txCount: shiftOrders.length + shiftExchanges.length,
+    exchangeCount: shiftExchanges.length,
+    exchangeNetDiff,
     soldItems: Array.from(itemMap.values()).filter(it => it.qty > 0)
   };
 }
@@ -156,6 +163,8 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
   const [printedShiftPromptPaySales, setPrintedShiftPromptPaySales] = useState<number | null>(null);
   const [printedShiftOnlineSales, setPrintedShiftOnlineSales] = useState(0);
   const [printedShiftOnlineCount, setPrintedShiftOnlineCount] = useState(0);
+  const [printedShiftExchangeCount, setPrintedShiftExchangeCount] = useState(0);
+  const [printedShiftExchangeNetDiff, setPrintedShiftExchangeNetDiff] = useState(0);
 
   // Automatically load exact sales & items for the selected shift when printing/inspecting
   useEffect(() => {
@@ -165,6 +174,8 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
       setPrintedShiftPromptPaySales(null);
       setPrintedShiftOnlineSales(0);
       setPrintedShiftOnlineCount(0);
+      setPrintedShiftExchangeCount(0);
+      setPrintedShiftExchangeNetDiff(0);
       return;
     }
     Promise.all([
@@ -177,6 +188,8 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
       setPrintedShiftPromptPaySales(stats.promptPaySales);
       setPrintedShiftOnlineSales(stats.onlineSales);
       setPrintedShiftOnlineCount(stats.onlineCount);
+      setPrintedShiftExchangeCount(stats.exchangeCount);
+      setPrintedShiftExchangeNetDiff(stats.exchangeNetDiff);
 
       // ซ่อมยอดกะที่เคยถูกบันทึกเป็น 0 ทั้งที่มีบิลขายจริงในกะ (เช่น กะวันที่ 8/12/2569)
       const savedTotal = (printedShift.totalCashSales || 0) + (printedShift.totalPromptPaySales || 0);
@@ -948,6 +961,18 @@ export const ShiftPage: React.FC<ShiftPageProps> = ({
               <span>ยอดขายหน้าร้านรวมกะนี้:</span>
               <span>฿{((printedShiftCashSales ?? printedShift.totalCashSales ?? 0) + (printedShiftPromptPaySales ?? printedShift.totalPromptPaySales ?? 0)).toLocaleString()}</span>
             </div>
+            {printedShiftExchangeCount > 0 && (
+              <div className="flex justify-between text-[10.5px] text-indigo-700 font-semibold">
+                <span>รวมปรับยอดเปลี่ยน/คืน ({printedShiftExchangeCount} รายการ):</span>
+                <span>
+                  {printedShiftExchangeNetDiff > 0
+                    ? `+฿${printedShiftExchangeNetDiff.toLocaleString()}`
+                    : printedShiftExchangeNetDiff < 0
+                    ? `-฿${Math.abs(printedShiftExchangeNetDiff).toLocaleString()}`
+                    : '฿0'}
+                </span>
+              </div>
+            )}
             {((printedShiftOnlineSales || (printedShift.id === currentShift?.id ? liveOnlineSales : 0)) > 0) && (
               <div className="pt-1 mt-1 border-t border-dotted border-slate-300">
                 <div className="flex justify-between text-indigo-700">

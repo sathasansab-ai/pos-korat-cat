@@ -126,6 +126,7 @@ export const PosPage: React.FC<PosPageProps> = ({
   const [newlyRegisteredCustomer, setNewlyRegisteredCustomer] = useState<Customer | null>(null);
   const [isDigitalPassOpen, setIsDigitalPassOpen] = useState(false);
   const [isExchangeModalOpen, setIsExchangeModalOpen] = useState(false);
+  const [exchangeInitialOrder, setExchangeInitialOrder] = useState<Order | null>(null);
   const [isQuotationModalOpen, setIsQuotationModalOpen] = useState(false);
   const [isPartTimeModalOpen, setIsPartTimeModalOpen] = useState(false);
   const [activePartTimeCount, setActivePartTimeCount] = useState(0);
@@ -335,6 +336,13 @@ export const PosPage: React.FC<PosPageProps> = ({
             return;
           }
 
+          if (result.type === 'ORDER_RECEIPT' && result.order) {
+            SoundEffects.playSuccess();
+            setExchangeInitialOrder(result.order);
+            setIsExchangeModalOpen(true);
+            return;
+          }
+
           if (result.type === 'PRODUCT' && result.variant) {
             addToCart(result.variant);
             return;
@@ -424,6 +432,14 @@ export const PosPage: React.FC<PosPageProps> = ({
       SoundEffects.playSuccess();
       setSelectedCustomOrderForPickup(result.customOrder);
       setIsCustomOrderQueueOpen(true);
+      setSearchTerm('');
+      return;
+    }
+
+    if (result.type === 'ORDER_RECEIPT' && result.order) {
+      SoundEffects.playSuccess();
+      setExchangeInitialOrder(result.order);
+      setIsExchangeModalOpen(true);
       setSearchTerm('');
       return;
     }
@@ -3248,12 +3264,17 @@ export const PosPage: React.FC<PosPageProps> = ({
       {/* PRODUCT EXCHANGE & RETURN MODAL */}
       <ProductExchangeModal
         isOpen={isExchangeModalOpen}
-        onClose={() => setIsExchangeModalOpen(false)}
+        onClose={() => {
+          setIsExchangeModalOpen(false);
+          setExchangeInitialOrder(null);
+        }}
         currentUser={currentUser}
         activeShift={activeShift}
         settings={settings}
+        initialOrder={exchangeInitialOrder}
         onExchangeSuccess={() => {
           loadQuickData();
+          if (onShiftUpdated) onShiftUpdated();
         }}
       />
 
