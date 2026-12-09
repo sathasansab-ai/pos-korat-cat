@@ -714,6 +714,8 @@ class CloudSyncService {
       }
 
       if (this.isQuotaBlocked) {
+        return { success: false, summary: '⚠️ โควต้า Supabase Egress เต็ม (HTTP 402) แสดงข้อมูลที่บันทึกอยู่ในเครื่องหน้าร้าน' };
+      }
 
       this.lastTransactionsPullTime = Date.now();
       return { success: true, summary: 'ดึงยอดขาย กะ และงานสั่งตัดล่าสุดสำเร็จ (โหมดประหยัด Egress)' };
